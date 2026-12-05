@@ -13,6 +13,59 @@ def read(*parts):
         return f.read()
 
 
+class ClientConfigEditorTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'Node.js required')
+    def test_save_visibility_and_read_only_state_after_loading_config(self):
+        page = read('templates', 'server.html')
+        protocols = re.search(r'const AWG_PROTOCOLS = .*?;', page).group()
+        proto_base = re.search(r'function protoBase\(.*?\n    \}', page, re.S).group()
+        editor = re.search(r'async function showConnectionConfig\(.*?\n    \}', page, re.S).group()
+        filename = re.search(r'function configDownloadStem\(.*?\n    \}', page, re.S).group()
+        script = protocols + proto_base + filename + editor + '''
+const SERVER_ID = 1;
+let currentConfigClientId, currentConfig, currentConfigName, currentVpnLink;
+let configLoads = 0;
+const fields = new Map();
+const document = {
+  getElementById(id) {
+    if (!fields.has(id)) fields.set(id, {style: {}});
+    return fields.get(id);
+  },
+  querySelectorAll() { return [{style: {}}, {style: {}}, {style: {}}]; },
+};
+const _ = key => key;
+const apiCall = async () => { configLoads++; return {config: 'test config'}; };
+const generateQR = () => {};
+const switchConfigTab = () => {};
+const openModal = () => {};
+const showToast = (message, kind) => { if (kind === 'error') throw new Error(message); };
+
+(async () => {
+  const states = [];
+  for (const [proto, hasKey] of [
+    ['awg3', true], ['awg3__2', true], ['awg3', false],
+    ['wireguard', true], ['xray', true],
+  ]) {
+    document.getElementById('connProtoSelect').value = proto;
+    const before = configLoads;
+    await showConnectionConfig('test-peer', 'Test peer', hasKey);
+    states.push([
+      document.getElementById('saveConnConfigBtn').style.display,
+      document.getElementById('configText').readOnly,
+      configLoads - before,
+    ]);
+  }
+  console.log(JSON.stringify(states));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+'''
+        result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            ['', False, 1], ['', False, 1], ['none', True, 0],
+            ['', False, 1], ['none', True, 1],
+        ])
+
+
 class PublicEndpointPortCheckTests(unittest.TestCase):
     """The public-endpoint modal gates Save behind a port check: the checker
     button and result element must exist, the JS must call the port-check API
@@ -218,6 +271,25 @@ class RknBlockUiWiringTests(unittest.TestCase):
     def test_card_not_shown_via_container_status(self):
         self.assertIn("if (app.proto === 'rknblock') return;", self.page)
 
+    def test_rknblock_and_torrent_guard_tiles_match_exit_node(self):
+        # Обе плитки получают тот же квадратный фон, что у Exit Node.
+        css = read('static', 'css', 'style.css')
+        gradient = ('linear-gradient(135deg, rgb(145 0 255 / 31%), '
+                    'rgba(234, 179, 8, 0.1))')
+        start = css.index('.protocol-rknblock .protocol-icon,')
+        block = css[start:css.index('}', start)]
+        self.assertIn('.tp-grid-card .protocol-icon', block)
+        self.assertIn(gradient, block)
+        # Форма — общая для всех иконок: квадрат 56x56 со скруглением.
+        self.assertIn('.protocol-icon {\n'
+                      '    width: 56px;\n'
+                      '    height: 56px;\n'
+                      '    border-radius: var(--radius-md);', css)
+        # Exit Node — эталон, его правило не тронуто.
+        self.assertIn('.protocol-exit .protocol-icon {\n'
+                      '    background: linear-gradient(135deg, rgba(249, 115, 22, 0.2), '
+                      'rgba(234, 179, 8, 0.1));', css)
+
 
 
 class ProtocolUninstallAccountingUiTests(unittest.TestCase):
@@ -296,8 +368,10 @@ class SmartRouteUiWiringTests(unittest.TestCase):
         self.assertIn('smartRouteMark(info.exit_link)', button)
         self.assertIn('function smartRouteMark(', self.page)
         self.assertIn('function smartRouteMarkState(', self.page)
-        # painted after the parallel probe settles, repainted after actions
-        self.assertIn('loadSmartRouteStatus().then(() => { refreshExitMarks();', self.page)
+        # The probe must never be a gate for the grid: its answer is applied
+        # in its own task, and the marks are repainted there.
+        self.assertNotIn('smartRouteStatus = await smartRouteProbe;', self.page)
+        self.assertIn("ProbeQueue.background('smartroute'", self.page)
         self.assertIn('refreshExitMarks();', self.page)
         self.assertIn('refreshExitMark(currentExitLinkProto, state);', self.page)
         self.assertIn('smart_route_lost = true;', self.page)

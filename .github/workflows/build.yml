@@ -80,6 +80,7 @@ jobs:
           --add-data "static:static" \
           --add-data "templates:templates" \
           --add-data "public_port_forward.py:." \
+          --add-data "worker:worker" \
           --add-data "translations:translations" \
           --hidden-import uvicorn \
           --hidden-import fastapi \
@@ -96,6 +97,7 @@ jobs:
           --add-data "static;static" `
           --add-data "templates;templates" `
           --add-data "public_port_forward.py;." `
+          --add-data "worker;worker" `
           --add-data "translations;translations" `
           --hidden-import uvicorn `
           --hidden-import fastapi `

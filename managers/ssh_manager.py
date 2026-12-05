@@ -135,8 +135,14 @@ class SSHManager:
         # otherwise every API request kills the shared transport.
         self.pooled = False
 
-    def connect(self, deadline=None):
-        """Establish SSH connection to the server."""
+    def connect(self, deadline=None, *, force=False):
+        """Establish SSH connection to the server.
+
+        ``force=True`` обходит идемпотентный pooled-шорткат: транспорт может
+        оставаться ``is_active()`` и при этом отклонять открытие новых каналов
+        (sshd исчерпал MaxSessions) или быть зависшим mux. Вызвавший после
+        отказа канала должен получить новое соединение, а не ту же сессию.
+        """
         # Legacy endpoints still call connect() after get_ssh() has returned a
         # pooled manager.  Reconnecting there used to close the shared
         # transport underneath another request (stats/background checks),
@@ -148,7 +154,7 @@ class SSHManager:
                 raise SSHBusy(
                     f"SSH to {self.host} is still busy with another operation")
             with self._conn_lock:
-                if self.pooled:
+                if self.pooled and not force:
                     try:
                         transport = self.client.get_transport() if self.client else None
                         if transport and transport.is_active():
@@ -380,6 +386,12 @@ class SSHManager:
             except Exception:
                 pass
             self.client = None
+        # Кэши состояния хоста были получены через закрытый транспорт: после
+        # force-reconnect устаревший docker/AWG-снапшот показал бы в UI
+        # остановленные контейнеры или мёртвые пиры (замечание ревью #408).
+        self._docker_ps_cache = None
+        with self._awg_batch_lock:
+            self._awg_batch = None
 
     def disconnect(self):
         """Close SSH connection.
@@ -749,11 +761,14 @@ class SSHManager:
         finally:
             sftp.close()
 
-    def upload_file_sudo(self, content, remote_path):
+    def upload_file_sudo(self, content, remote_path, mode=None):
         """
         Upload text content to a remote file that requires root access.
         Uses SFTP to write to /tmp, then sudo mv to the target path.
         Also normalizes line endings to Unix-style (LF).
+        mode: permission bits for the installed file (644 when omitted). A
+        restrictive mode is applied while the file is still inside the
+        private staging directory, so it is never readable by others.
         """
         self.ensure_connected()
 
@@ -764,13 +779,19 @@ class SSHManager:
         try:
             tmp_path = tmp_dir + '/content'
             self.upload_file(content, tmp_path)
+            if mode is not None:
+                _, _, code = self.run_command(
+                    'chmod {:o} -- {}'.format(mode, shlex.quote(tmp_path)))
+                if code != 0:
+                    raise RuntimeError('Could not protect the staged file')
             out, err, code = self.run_sudo_command(
                 'mv -- ' + shlex.quote(tmp_path) + ' ' + shlex.quote(remote_path))
             if code != 0:
                 raise RuntimeError(err or out or 'Failed to install remote file')
         finally:
             self.run_command('rm -rf -- ' + shlex.quote(tmp_dir))
-        self.run_sudo_command(f"chmod 644 {remote_path}")
+        if mode is None:
+            self.run_sudo_command(f"chmod 644 {remote_path}")
         return True
 
     def download_file(self, remote_path):

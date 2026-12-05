@@ -19,16 +19,27 @@ class LocalShellSSH(SSHManager):
     def __init__(self, directory):
         super().__init__('fixture.invalid', 22, 'operator')
         self.directory = directory
-        self.staging = directory / 'upload.cidr'
+        self.remote_staging = '/tmp/smartroute-private.fixture'
+        self.staging = directory / 'staging' / 'own.cidr'
+        self.bin = directory / 'bin'
+        self.bin.mkdir()
+        flock = self.bin / 'flock'
+        flock.write_text('#!/bin/sh\nexit 0\n')
+        flock.chmod(0o700)
         self.trace = directory / 'sudo-argv'
         self.sudo_exit = 0
 
     def upload_file(self, content, path):
-        assert path == '/tmp/_smartr_own.cidr'
+        assert path == self.remote_staging + '/own.cidr'
         self.staging.write_text(content)
 
     def run_command(self, command, timeout=60, **kwargs):
-        command = command.replace('/tmp/_smartr_own.cidr', str(self.staging))
+        if command == 'mktemp -d /tmp/smartroute-private.XXXXXXXXXX':
+            self.staging.parent.mkdir()
+            return self.remote_staging + '\n', '', 0
+        command = command.replace(self.remote_staging, str(self.staging.parent))
+        command = command.replace('/run/smartroute.lock', str(self.directory / 'lock'))
+        command = 'PATH=' + shlex.quote(str(self.bin)) + ':$PATH; export PATH;\n' + command
         shim = (
             "sudo() { printf '%s\\0' \"$@\" > " + shlex.quote(str(self.trace)) +
             '; ' + (f'return {self.sudo_exit};' if self.sudo_exit else '"$@";') +
@@ -55,9 +66,9 @@ class SmartRouteSudoTests(unittest.TestCase):
         self.ssh = LocalShellSSH(self.root)
         self.manager = smart.SmartRouteManager(self.ssh)
 
-    def privileged_script(self):
+    def privileged_script(self, shell='sh'):
         argv = self.ssh.trace.read_bytes().decode().rstrip('\0').split('\0')
-        self.assertEqual(argv[:2], ['sh', '-c'])
+        self.assertEqual(argv[:2], [shell, '-c'])
         self.assertEqual(len(argv), 3, 'Compound must be one sudo shell argument')
         return argv[2]
 
@@ -67,8 +78,9 @@ class SmartRouteSudoTests(unittest.TestCase):
                 self.manager.set_own_subnets(cidrs)
                 self.assertEqual(self.own.read_text(), ''.join(c + '\n' for c in cidrs))
                 self.assertFalse(self.ssh.staging.exists())
-                self.assertIn('&& cp ', self.privileged_script())
-                self.assertIn(str(self.own), self.privileged_script())
+                script = self.privileged_script('bash')
+                self.assertIn('flock -n 9', script)
+                self.assertIn('mv -f "$TMP" ' + str(self.own), script)
 
     def test_marker_redirection_is_inside_sudo_before_routes_are_applied(self):
         marker = self.instances / 'amnezia-awg3'

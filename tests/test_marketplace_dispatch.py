@@ -114,7 +114,7 @@ const SERVER_ID=0, calls=[], pending=[];
 let checkFailure=false, dockerInstalled=true;
 let rknBlockStatus={installed:true,available:false,agent_state:'unknown',running:false,healthy:false}, rknBlockLoadId=0, rknBlockBusy=false;
 let installModalBusy=false, installOp=null, lastProtocolsInfo={};
-let smartRouteStatus=null, currentProtocolStatus={}, installedAppsLoading=false, checkGeneration=0;
+let smartRouteStatus=null, smartRoutePending=false, currentProtocolStatus={}, installedAppsLoading=false, checkGeneration=0;
 const dashboardTimers={}, showDashboardFreshness=()=>{}, receiveDashboardMetadata=()=>{};
 const dashboardURL=kind=>`/api/servers/${SERVER_ID}/${kind}`;
 let warpStatus=null;
@@ -125,11 +125,15 @@ document.body.dataset.serverUid='fixture-node';
 const _=key=>key, escapeHtml=value=>String(value), protoDomKey=value=>value, protoBase=value=>value.split('__')[0], protoInstance=()=>1;
 const isMultiInstanceBase=()=>false, isAppInstalled=()=>false, orderedProtocolEntries=()=>[], baseInstalled=()=>false;
 const applyCustomTitles=()=>{},renderSmartRouteCard=()=>{},showToast=()=>{},openModal=()=>{},closeModal=()=>{},hideConnectionsSection=()=>{};
-const refreshExitMarks=()=>{};
+const refreshExitMarks=()=>{},syncProxySection=()=>{};
 // The store flow hands installs to the shared progress modal; in this harness
 // it simply refreshes the card from the (stubbed) API.
 function renderInstallOpProgress(opId, flow) { calls.push(['op', flow, opId]); rknBlockBusy = false; loadRknBlock(); }
 const setInstalledAppsLoading=()=>{},updateStatusCounts=()=>{},loadSmartRouteStatus=async()=>null;
+// Страница ставит хостовые пробы в очередь: в harness они не исполняются,
+// но факт постановки фиксируется, чтобы регрессия «карточки не обновляются»
+// не прошла незамеченной.
+const ProbeQueue={keys:[],critical:()=>Promise.resolve(),background:(key)=>{ProbeQueue.keys.push(key);return Promise.resolve();},refresh:()=>Promise.resolve(),settleCritical:()=>{}};
 window.confirm=()=>true;
 const apiCall=(url,method='GET')=>{calls.push({url,method});
  if(method==='POST') {
@@ -155,8 +159,17 @@ const apiCall=(url,method='GET')=>{calls.push({url,method});
                         page.evaluate('applyInstalledAppsVisibility(); renderMarketplace()')
                         self.assertTrue(page.locator('#proto-rknblock').is_visible())
                         page.evaluate('checkServer()')
+                        # Каждая обычная проверка снова наполняет хостовые
+                        # карточки — теперь через очередь (ProbeQueue), а не
+                        # напрямую: harness проверяет именно постановку в очередь.
+                        self.assertEqual(
+                            page.evaluate('ProbeQueue.keys'), ['warp', 'rkn', 'smartroute'])
+                        # Очередь в harness не исполняет задачи: проба RKN
+                        # ставится здесь руками, как это делает страница.
+                        page.evaluate('() => { loadRknBlock(); }')
                         self.assertEqual(page.evaluate('pending.length'), 1)
-                        self.assertIn('server_uid=fixture-node', page.evaluate('calls[0].url'))
+                        self.assertIn('server_uid=fixture-node',
+                                      page.evaluate('calls[calls.length - 1].url'))
                         self.assertEqual(page.locator('#statusBadges .badge-success').count(), 2)
                         self.assertEqual(page.locator('#statusBadges svg[aria-hidden="true"]').count(), 2)
                         self.assertIn('ssh_ok', page.locator('#statusBadges').inner_text())
@@ -196,6 +209,9 @@ const apiCall=(url,method='GET')=>{calls.push({url,method});
                         self.assertEqual(page.locator('#statusBadges .badge-success').count(), 0)
                         self.assertIn('server_connection_error', page.locator('#statusBadges .badge-danger').inner_text())
                         self.assertEqual(page.locator('#statusBadges .badge-danger svg').count(), 1)
+                        # P4: the RKN probe is queued after /check now, so it
+                        # is started explicitly here before driving its outage.
+                        page.evaluate('() => { loadRknBlock(); }')
                         page.evaluate("pending.shift().reject(new Error('SSH down'))")
                         page.wait_for_function('rknBlockStatus.available === false')
                         self.assertTrue(page.locator('#proto-rknblock').is_visible())
@@ -203,11 +219,13 @@ const apiCall=(url,method='GET')=>{calls.push({url,method});
                         page.evaluate('() => {checkFailure=false; dockerInstalled=false; return checkServer();}')
                         self.assertEqual(page.locator('#statusBadges .badge-success').count(), 1)
                         self.assertIn('docker_not_installed', page.locator('#statusBadges .badge-warn').inner_text())
+                        page.evaluate('() => { loadRknBlock(); }')
                         page.evaluate('data => pending.shift().resolve(data)', healthy)
                         page.wait_for_function('rknBlockStatus.available === true')
                         page.evaluate('() => {dockerInstalled=true; return checkServer();}')
                         self.assertEqual(page.locator('#statusBadges .badge-success').count(), 2)
                         self.assertEqual(page.locator('#statusBadges .badge-danger').count(), 0)
+                        page.evaluate('() => { loadRknBlock(); }')
                         page.evaluate('data => pending.shift().resolve(data)', healthy)
                         page.wait_for_function('rknBlockStatus.available === true')
                         page.close()

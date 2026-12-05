@@ -7,6 +7,7 @@ from peer_accounting import serialize_peer_lifecycle
 from peer_lifecycle_lock import PeerLifecycleUncertain
 from managers.ssh_errors import SSHConnectionUnavailable
 from protocol_names import server_protocol_names
+from config_naming import resolve_config_name_template
 import asyncio
 import hashlib
 import html
@@ -44,7 +45,7 @@ _pending_inputs = {}
 
 _EXTRA_PROTOCOL_DISPLAY_NAMES = {
     "dns": "AmneziaDNS",
-    "socks5": "SOCKS5",
+    "socks5": "3proxy",
     "exit": "Exit Node",
     "adguard": "AdGuard Home",
     "nginx": "NGINX",
@@ -119,6 +120,11 @@ TG_TRANSLATIONS = {
         "self_service_unavailable": "Self-service is not available.",
         "self_service_server_unreachable": "Could not connect to the VPN server. Please try again in a few minutes.",
         "self_service_recovery_required": "Connection changes are temporarily blocked. Please contact your administrator to restore service.",
+        "self_service_delete_counter_unavailable": "The last traffic counter could not be read, so the connection was not deleted. Try again, or contact your administrator.",
+        "self_service_delete_busy": "Another connection operation is still running. Try again in a minute.",
+        "self_service_delete_failed": "The connection could not be deleted. Try again, or contact your administrator.",
+        "self_service_delete_forbidden": "This connection was created by an administrator and can only be deleted by an administrator.",
+        "self_service_delete_restore_required": "The server did not confirm the result. Nothing was deleted; an administrator must check the connection state.",
         "max_connections_reached": "You have reached your connection limit. Delete an existing connection or contact your administrator.",
         "server_not_self_service": "This server is not available for self-service.",
         "no_protocols_available": "No protocols available on this server.",
@@ -276,6 +282,11 @@ TG_TRANSLATIONS = {
         "self_service_unavailable": "سلف‌سرویس در دسترس نیست.",
         "self_service_server_unreachable": "اتصال به سرور VPN برقرار نشد. چند دقیقه دیگر دوباره تلاش کنید.",
         "self_service_recovery_required": "تغییر اتصال‌ها موقتاً مسدود شده است. برای بازیابی سرویس با مدیر تماس بگیرید.",
+        "self_service_delete_counter_unavailable": "آخرین شمارنده ترافیک خوانده نشد، بنابراین اتصال حذف نشد. دوباره تلاش کنید یا با مدیر تماس بگیرید.",
+        "self_service_delete_busy": "عملیات دیگری روی اتصال‌ها در حال اجراست. یک دقیقه بعد دوباره تلاش کنید.",
+        "self_service_delete_failed": "اتصال حذف نشد. دوباره تلاش کنید یا با مدیر تماس بگیرید.",
+        "self_service_delete_forbidden": "این اتصال توسط مدیر ساخته شده و فقط مدیر می‌تواند آن را حذف کند.",
+        "self_service_delete_restore_required": "سرور نتیجه را تأیید نکرد. چیزی حذف نشد؛ مدیر باید وضعیت اتصال را بررسی کند.",
         "max_connections_reached": "به سقف تعداد اتصال‌ها رسیده‌اید. برای ادامه یک اتصال قبلی را حذف کنید یا با مدیر تماس بگیرید.",
         "server_not_self_service": "این سرور برای سلف‌سرویس در دسترس نیست.",
         "no_protocols_available": "هیچ پروتکلی روی این سرور در دسترس نیست.",
@@ -433,6 +444,11 @@ TG_TRANSLATIONS = {
         "self_service_unavailable": "Le libre-service n’est pas disponible.",
         "self_service_server_unreachable": "Impossible de joindre le serveur VPN. Réessayez dans quelques minutes.",
         "self_service_recovery_required": "Les modifications de connexion sont temporairement bloquées. Contactez votre administrateur pour rétablir le service.",
+        "self_service_delete_counter_unavailable": "Le dernier compteur de trafic n’a pas pu être lu, la connexion n’a donc pas été supprimée. Réessayez ou contactez votre administrateur.",
+        "self_service_delete_busy": "Une autre opération sur les connexions est en cours. Réessayez dans une minute.",
+        "self_service_delete_failed": "La connexion n’a pas pu être supprimée. Réessayez ou contactez votre administrateur.",
+        "self_service_delete_forbidden": "Cette connexion a été créée par un administrateur et seul un administrateur peut la supprimer.",
+        "self_service_delete_restore_required": "Le serveur n'a pas confirmé le résultat. Rien n'a été supprimé ; un administrateur doit vérifier l'état de la connexion.",
         "max_connections_reached": "Vous avez atteint la limite de connexions. Supprimez une connexion existante ou contactez votre administrateur.",
         "server_not_self_service": "Ce serveur n’est pas disponible en libre-service.",
         "no_protocols_available": "Aucun protocole disponible sur ce serveur.",
@@ -590,6 +606,11 @@ TG_TRANSLATIONS = {
         "self_service_unavailable": "Self-service недоступен.",
         "self_service_server_unreachable": "Не удалось связаться с VPN-сервером. Повторите попытку через несколько минут.",
         "self_service_recovery_required": "Изменение подключений временно заблокировано. Обратитесь к администратору для восстановления работы.",
+        "self_service_delete_counter_unavailable": "Не удалось прочитать итоговый счётчик трафика, поэтому подключение не удалено. Попробуйте ещё раз или обратитесь к администратору.",
+        "self_service_delete_busy": "Другая операция с подключениями ещё выполняется. Повторите через минуту.",
+        "self_service_delete_failed": "Не удалось удалить подключение. Попробуйте ещё раз или обратитесь к администратору.",
+        "self_service_delete_forbidden": "Это подключение создал администратор, удалить его может только администратор.",
+        "self_service_delete_restore_required": "Сервер не подтвердил результат. Ничего не удалено; администратор должен проверить состояние подключения.",
         "max_connections_reached": "Достигнут лимит подключений. Удалите одно из существующих подключений или обратитесь к администратору.",
         "server_not_self_service": "Этот сервер недоступен для self-service.",
         "no_protocols_available": "На этом сервере нет доступных протоколов.",
@@ -747,6 +768,11 @@ TG_TRANSLATIONS = {
         "self_service_unavailable": "自助服务不可用。",
         "self_service_server_unreachable": "无法连接到 VPN 服务器。请稍后重试。",
         "self_service_recovery_required": "连接更改已暂时停用。请联系管理员恢复服务。",
+        "self_service_delete_counter_unavailable": "无法读取最终的流量计数，因此连接未被删除。请重试或联系管理员。",
+        "self_service_delete_busy": "另一项连接操作仍在进行。请稍后再试。",
+        "self_service_delete_failed": "无法删除该连接。请重试或联系管理员。",
+        "self_service_delete_forbidden": "该连接由管理员创建，只有管理员才能删除。",
+        "self_service_delete_restore_required": "服务器未确认结果。未删除任何内容;管理员需要检查连接状态。",
         "max_connections_reached": "已达到连接数量上限。请删除一个现有连接，或联系管理员。",
         "server_not_self_service": "此服务器不支持自助服务。",
         "no_protocols_available": "此服务器没有可用协议。",
@@ -850,13 +876,15 @@ def is_running() -> bool:
 _ssh_credential_resolver = None
 
 
-def launch_bot(token: str, load_data_fn: Callable, generate_vpn_link_fn: Callable, save_data_fn: Optional[Callable] = None, self_service_svc=None, credential_resolver=None):
+def launch_bot(token: str, load_data_fn: Callable, generate_vpn_link_fn: Callable, save_data_fn: Optional[Callable] = None, self_service_svc=None, credential_resolver=None,
+               config_payloads=None):
     global _bot_task, _ssh_credential_resolver
     if is_running():
         return _bot_task
     _ssh_credential_resolver = credential_resolver
     _bot_task = asyncio.create_task(
-        _supervise_bot(token, load_data_fn, generate_vpn_link_fn, save_data_fn, self_service_svc),
+        _supervise_bot(token, load_data_fn, generate_vpn_link_fn,
+                       save_data_fn, self_service_svc, config_payloads),
         name="telegram_bot",
     )
     return _bot_task
@@ -883,12 +911,12 @@ class _InvalidBotToken(Exception):
 
 
 async def _supervise_bot(token, load_data_fn, generate_vpn_link_fn,
-                         save_data_fn=None, self_service_svc=None):
+                         save_data_fn=None, self_service_svc=None, config_payloads=None):
     delay = 5
     while True:
         try:
             await _run_bot(token, load_data_fn, generate_vpn_link_fn,
-                           save_data_fn, self_service_svc)
+                           save_data_fn, self_service_svc, config_payloads)
             return
         except asyncio.CancelledError:
             raise
@@ -907,9 +935,10 @@ async def _supervise_bot(token, load_data_fn, generate_vpn_link_fn,
 #  Low-level Telegram API helpers
 # ----------------------------------------------------------------------- #
 class TelegramAPI:
-    def __init__(self, token: str, client: httpx.AsyncClient):
+    def __init__(self, token: str, client: httpx.AsyncClient, config_payloads=None):
         self.base = f"https://api.telegram.org/bot{token}"
         self.client = client
+        self.config_payloads = config_payloads
 
     async def call(self, method: str, **params) -> dict:
         r = await self.client.post(f"{self.base}/{method}", json=params, timeout=30)
@@ -1006,6 +1035,31 @@ def _tg_lang(from_user: Optional[dict]) -> str:
 def _tt(lang: str, key: str, **kwargs) -> str:
     text = TG_TRANSLATIONS.get(lang, TG_TRANSLATIONS["en"]).get(key, TG_TRANSLATIONS["en"].get(key, key))
     return text.format(**kwargs) if kwargs else text
+
+
+_DELETE_FAILURE_KEYS = {
+    'final_counter_read_failed': 'self_service_delete_counter_unavailable',
+    'peer_lifecycle_busy': 'self_service_delete_busy',
+    'peer_lifecycle_still_running': 'self_service_delete_busy',
+    # An uncertain SSH result leaves a durable fence: a retry is refused, so
+    # "try again in a moment" would be a lie and an operator must look.
+    'peer_lifecycle_uncertain': 'self_service_delete_restore_required',
+}
+
+
+def _delete_failure_reason(error, lang: str) -> str:
+    """Localized, non-leaking reason for a failed self-service deletion.
+
+    Never forwards the exception text: it can contain host names, paths or
+    command output. Only the stable machine code, when one is present, picks
+    the wording; anything unknown gets the generic "could not delete" line.
+    """
+    code = str(getattr(error, 'code', '') or '')
+    if code in _DELETE_FAILURE_KEYS:
+        return _tt(lang, _DELETE_FAILURE_KEYS[code])
+    if getattr(error, 'forbidden', False):
+        return _tt(lang, 'self_service_delete_forbidden')
+    return _tt(lang, 'self_service_delete_failed')
 
 
 _LANGUAGE_LABELS = {
@@ -1745,9 +1799,11 @@ async def _send_config_by_client(api: TelegramAPI, chat_id: int, server: dict, p
         server_name = server.get("name") or server.get("host", _tt(lang, "default_unknown"))
         await api.send_message(chat_id, f"✅ <b>{_e(conn_name)}</b>\n🌐 {_tt(lang, 'servers_title')}: <b>{_e(server_name)}</b>\n🔌 {_tt(lang, 'protocol_label')}: <b>{_e(proto.upper())}</b>")
 
+        payloads = _custom_config_payloads(api, config, server, proto, conn_name)
         is_link_proto = protocol_base(proto) in ("xray", "telemt")
         if is_link_proto:
-            await api.send_message(chat_id, f"🔗 <b>{_tt(lang, 'connection_link_label')}</b> ({_tt(lang, 'tap_to_copy')}):\n<code>{_e(config)}</code>")
+            link_text = payloads.get('config') or config
+            await api.send_message(chat_id, f"🔗 <b>{_tt(lang, 'connection_link_label')}</b> ({_tt(lang, 'tap_to_copy')}):\n<code>{_e(link_text)}</code>")
         else:
             MAX_LEN = 4000
             if len(config) <= MAX_LEN:
@@ -1757,10 +1813,10 @@ async def _send_config_by_client(api: TelegramAPI, chat_id: int, server: dict, p
                 for i, chunk in enumerate(chunks, 1):
                     await api.send_message(chat_id, f"<b>📄 {_tt(lang, 'config_part', part=i, total=len(chunks))}:</b>\n<pre>{_e(chunk)}</pre>")
 
-            vpn_link = generate_vpn_link_fn(config, server, proto) if config else ""
+            vpn_link = payloads.get('vpn_link') or (generate_vpn_link_fn(config, server, proto) if config else "")
             if vpn_link:
                 await api.send_message(chat_id, f"🔗 <b>{_tt(lang, 'vpn_link_label')}</b> ({_tt(lang, 'tap_to_copy')}):\n<code>{_e(vpn_link)}</code>")
-            filename = f"{str(conn_name).replace(' ', '_')}.conf"
+            filename = payloads.get('conf_filename') or f"{str(conn_name).replace(' ', '_')}.conf"
             await api.send_document(chat_id, filename=filename, content=config.encode("utf-8"), caption=f"📁 {_tt(lang, 'config_file_label')}: {conn_name}")
     except Exception as e:
         logger.exception("Bot: error getting config")
@@ -1974,6 +2030,7 @@ async def _admin_clients(api: TelegramAPI, chat_id: int, message_id: int, server
 
     try:
         data, clients = await asyncio.to_thread(_load_clients)
+        server = data["servers"][server_id]
         if not clients:
             await api.edit_message(chat_id, message_id, f"👥 {_tt(lang, 'no_connections_short')}", reply_markup={"inline_keyboard": [[{"text": f"➕ {_tt(lang, 'btn_create_connection')}", "callback_data": _ref("add_client", {"sid": server_id, "proto": proto})}], [{"text": f"⬅️ {_tt(lang, 'btn_protocol')}", "callback_data": _ref("proto", {"sid": server_id, "proto": proto})}]]})
             return
@@ -2114,16 +2171,27 @@ async def _admin_create_client(api: TelegramAPI, chat_id: int, message_id: int, 
         await api.edit_message(chat_id, message_id, f" {_tt(lang, 'error')}: {_e(e)}", reply_markup={"inline_keyboard": [[{"text": f"⬅️ {_tt(lang, 'btn_protocol')}", "callback_data": _ref("proto", {"sid": server_id, "proto": proto})}]]})
 
 
+def _custom_config_payloads(api, config, server, proto, conn_name):
+    if resolve_config_name_template(server, proto):
+        payloads = getattr(api, 'config_payloads', None)
+        if payloads is not None:
+            return payloads(config, server, proto, client_name=conn_name)
+    return {}
+
+
 async def _send_config_text(api: TelegramAPI, chat_id: int, server: dict, proto: str, conn_name: str, config: str, generate_vpn_link_fn: Callable, lang: str = "en"):
     await api.send_message(chat_id, f"✅ <b>{_e(conn_name)}</b>\n🌐 {_tt(lang, 'servers_title')}: <b>{_e(server.get('name') or server.get('host'))}</b>\n {_tt(lang, 'protocol_label')}: <b>{_e(proto.upper())}</b>")
+    payloads = _custom_config_payloads(api, config, server, proto, conn_name)
     if protocol_base(proto) in ("xray", "telemt"):
-        await api.send_message(chat_id, f"🔗 <b>{_tt(lang, 'connection_link_label')}</b>:\n<code>{_e(config)}</code>")
+        link_text = payloads.get('config') or config
+        await api.send_message(chat_id, f"🔗 <b>{_tt(lang, 'connection_link_label')}</b>:\n<code>{_e(link_text)}</code>")
     else:
         await api.send_message(chat_id, f"<b>📄 {_tt(lang, 'config_label')}:</b>\n<pre>{_e(config)}</pre>")
-        vpn_link = generate_vpn_link_fn(config, server, proto) if config else ""
+        vpn_link = payloads.get('vpn_link') or (generate_vpn_link_fn(config, server, proto) if config else "")
         if vpn_link:
             await api.send_message(chat_id, f" <b>{_tt(lang, 'vpn_link_label')}</b>:\n<code>{_e(vpn_link)}</code>")
-        await api.send_document(chat_id, filename=f"{conn_name}.conf", content=config.encode("utf-8"), caption=f" {_tt(lang, 'config_file_label')}: {conn_name}")
+        filename = payloads.get('conf_filename') or f"{conn_name}.conf"
+        await api.send_document(chat_id, filename=filename, content=config.encode("utf-8"), caption=f" {_tt(lang, 'config_file_label')}: {conn_name}")
 
 
 async def _admin_toggle_client(api: TelegramAPI, chat_id: int, message_id: int, server_id: int, proto: str, client_id: str, enable: bool, load_data_fn: Callable, lang: str = "en"):
@@ -2532,7 +2600,7 @@ async def _user_delete_confirm(api: TelegramAPI, chat_id: int, message_id: int, 
         await self_service_svc.delete_user_connection(panel_user["id"], conn_id, "telegram")
     except Exception as e:
         logger.exception("Bot: self-service delete failed")
-        await api.edit_message(chat_id, message_id, f"❌ {_tt(lang, 'error')}: {_tt(lang, 'self_service_unavailable')}")
+        await api.edit_message(chat_id, message_id, f"❌ {_tt(lang, 'error')}: {_delete_failure_reason(e, lang)}")
         return
 
     data = load_data_fn()
@@ -2618,12 +2686,13 @@ async def _user_create_connection(api: TelegramAPI, chat_id: int, panel_user: di
 # ----------------------------------------------------------------------- #
 #  Main polling loop and dispatcher
 # ----------------------------------------------------------------------- #
-async def _run_bot(token: str, load_data_fn: Callable, generate_vpn_link_fn: Callable, save_data_fn: Optional[Callable] = None, self_service_svc=None):
+async def _run_bot(token: str, load_data_fn: Callable, generate_vpn_link_fn: Callable,
+                   save_data_fn: Optional[Callable] = None, self_service_svc=None, config_payloads=None):
     offset = 0
     logger.info("Telegram bot started (raw httpx polling).")
 
     async with httpx.AsyncClient() as client:
-        api = TelegramAPI(token, client)
+        api = TelegramAPI(token, client, config_payloads=config_payloads)
 
         me = await api.call("getMe")
         if not me.get("ok"):

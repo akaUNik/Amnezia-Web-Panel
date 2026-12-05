@@ -54,6 +54,13 @@ class ServerPageRenderTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, path)
         return response.text
 
+    def test_dashboard_renders_the_awg2_protocol_badge(self):
+        with TestClient(panel.app) as client:
+            login = client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
+            self.assertEqual(login.status_code, 200, login.text)
+            page = self.render(client, '/')
+        self.assertRegex(page, r'<span class="badge-dot"></span>\s+AWG2\s+</span>')
+
     def test_server_pages_render_with_exit_node_ui(self):
         with TestClient(panel.app) as client:
             login = client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'})
@@ -97,6 +104,19 @@ class ServerPageRenderTests(unittest.TestCase):
             self.assertEqual(migrated, data)
             self.assertIn('dataset.serverUid = ' + json.dumps(uid), self.render(client, '/server/0'))
             self.assertEqual(panel.load_data(), migrated)
+
+    def test_failed_smartroute_probe_does_not_leave_a_permanent_skeleton(self):
+        """Ошибка пробы Smart Route снимает скелетон: иначе карточка «грузится»
+        навсегда, а в консоли остаётся только предупреждение очереди."""
+        with TestClient(panel.app) as client:
+            self.assertEqual(client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin'}).status_code, 200)
+            page = self.render(client, '/server/0')
+        self.assertIn('let probeFailed = false;', page)
+        # Присваивание pending в finally учитывает ошибку пробы.
+        pending_line = re.search(
+            r'smartRoutePending = smartRouteStatus === null[^;]*;', page)
+        self.assertIsNotNone(pending_line, 'pending is not recomputed in finally')
+        self.assertIn('!probeFailed', pending_line.group(0))
 
 
 if __name__ == '__main__':
