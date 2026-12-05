@@ -12158,13 +12158,9 @@ async def _run_awg_plugin_update_locked(op_id, server_id, component, target, all
             # Обновление пересоздаёт контейнеры: подтверждение warp0 от
             # предыдущей версии больше не гарантирует работающий датаплейн.
             try:
-                data = load_data()
-                if 0 <= server_id < len(data.get('servers') or []):
-                    uid = data['servers'][server_id].get('uid')
-                    if uid:
-                        warp_state_store.mutate(
-                            lambda state: mark_warp_links_stale(
-                                state, uid, None, STALE_CONTAINER_RECREATED))
+                warp_state_store.mutate(
+                    lambda state: mark_warp_links_stale(
+                        state, op['server_uid'], None, STALE_CONTAINER_RECREATED))
             except Exception:
                 logger.exception("Не удалось пометить warp-линки после обновления плагина")
             asyncio.create_task(_smartroute_reconcile_after(server_id))

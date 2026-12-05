@@ -412,7 +412,7 @@ class AwgPluginProgressTests(unittest.TestCase):
         with patch.object(panel, 'warp_state_store', store):
             op_id = 'op-warp-stale'
             panel._awg_plugin_ops[op_id] = {
-                'id': op_id, 'server_id': 0, 'component': KERNEL_MODULE,
+                'id': op_id, 'server_id': 0, 'server_uid': 'u0', 'component': KERNEL_MODULE,
                 'target': '3.1.20260906', 'state': 'running', 'lines': [],
                 'result': None, 'error': None, 'cancel_requested': False,
                 'step': 0, 'total': TOTAL_STEPS, 'percent': 0,
