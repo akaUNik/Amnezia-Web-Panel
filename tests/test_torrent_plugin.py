@@ -301,6 +301,27 @@ class StoreAndInstallTests(Base):
         self.plugin.set_health(node, 'awg3', {'error': 'denied'})
         self.assertEqual(self.plugin.health_for(node)['state'], 'degraded')
 
+    def test_removed_instance_does_not_keep_its_health_error(self):
+        """Health — память процесса: запись удалённого инстанса оставалась
+        навсегда и рисовала на карточке «Нужно запустить контейнер» по
+        контейнеру, которого уже нет."""
+        node = self.data()['servers'][0]
+        self.plugin.install(node, lambda proto: FakeGuard())
+        self.plugin.set_health(node, 'awg3', {
+            'error': 'Error response from daemon: container 32cc is not running'})
+        self.assertEqual(self.plugin.health_for(node)['state'], 'degraded')
+
+        node['protocols'] = {'awg3__2': {'installed': True, 'torrent_guard': 'on'}}
+        health = self.plugin.health_for(node)
+        self.assertEqual(health['protocols'], {})
+        self.assertEqual(health['state'], 'unknown')
+        self.assertNotEqual(self.plugin.status(node)['state'], 'degraded')
+        # Состояние живого инстанса не задевается.
+        self.plugin.set_health(node, 'awg3__2', {'error': ''})
+        health = self.plugin.health_for(node)
+        self.assertEqual(list(health['protocols']), ['awg3__2'])
+        self.assertEqual(health['state'], 'ok')
+
     def test_refresh_hides_peer_count_without_hooks(self):
         node = self.data()['servers'][0]
         self.plugin.install(node, lambda proto: FakeGuard())
@@ -595,8 +616,29 @@ class TemplateTests(unittest.TestCase):
             self.assertNotIn('style="', text, name)
             self.assertNotRegex(text, r'[\U0001F300-\U0001FAFF\u2600-\u27BF]', name)
         markup = self.read('templates/_torrent_plugin_modal.html')
-        self.assertIn("ui_icon('shield'", markup)
+        self.assertIn("ui_icon('torrent-guard'", markup)
         self.assertIn('window.TORRENT_PLUGIN_STATE', markup)
+
+    def test_torrent_guard_has_its_own_icon(self):
+        # Иконка плагина отличается от общего щита протоколов: щит с крестом
+        # внутри (срезанный трафик под защитой). Толщина линии задана явно
+        # (1.8 против реестровых 2) и размер 35px — по требованию владельца.
+        registry = self.read('templates/_ui_icons.html')
+        self.assertIn("'torrent-guard':", registry)
+        self.assertIn('<path stroke-width="1.8" d="m14.5 9.5-5 5"/>'
+                      '<path stroke-width="1.8" d="m9.5 9.5 5 5"/>', registry)
+        self.assertNotIn('<g transform=', registry)
+        page = self.read('templates/server.html')
+        # Все три места: плитка инстанса, TP_ICON_SVG и шапка панели плагина.
+        self.assertIn("ui_icon('torrent-guard', 35)", page)
+        self.assertIn("ui_icon('torrent-guard', 35)",
+                      self.read('templates/_torrent_plugin_modal.html'))
+        # Старого щита у плагина не осталось ни в одном шаблоне.
+        self.assertNotIn("ui_icon('shield', 18)", page)
+        # Карточка плагина в магазине берёт иконку из TP_ICON_SVG, а не из
+        # поля icon (для kind:'plugin' оно не рендерится как текст).
+        self.assertIn('return renderMarketplacePluginCard(app);', page)
+        self.assertIn('${TP_ICON_SVG}', page)
 
     def test_install_shim_reports_partial_errors(self):
         page = (ROOT / 'templates' / 'server.html').read_text(encoding='utf-8')

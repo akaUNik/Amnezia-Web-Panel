@@ -179,6 +179,138 @@ SSH_HELP_KEYS = {
     'enroll_error_trust_readonly',
 }
 
+PROXY_KEYS = {
+    'list_search_placeholder',
+    'proxy_account_created',
+    'proxy_account_deleted',
+    'proxy_account_disabled',
+    'proxy_account_enabled',
+    'proxy_account_missing',
+    'proxy_account_name',
+    'proxy_account_name_placeholder',
+    'proxy_account_saved',
+    'proxy_account_title_create',
+    'proxy_account_title_edit',
+    'proxy_accounts_btn',
+    'proxy_accounts_empty',
+    'proxy_accounts_empty_desc',
+    'proxy_accounts_title',
+    'proxy_acl_add',
+    'proxy_acl_hint',
+    'proxy_acl_remove',
+    'proxy_acl_title',
+    'proxy_add_account',
+    'proxy_advanced',
+    'proxy_any_ip',
+    'proxy_applying',
+    'proxy_bind_user',
+    'proxy_check_port',
+    'proxy_conns_hint',
+    'proxy_conns_label',
+    'proxy_copy',
+    'proxy_copy_failed',
+    'proxy_creating',
+    'proxy_delete_confirm',
+    'proxy_deleting',
+    'proxy_disable_btn',
+    'proxy_dns_hint',
+    'proxy_dns_label',
+    'proxy_dns_server',
+    'proxy_dns_servers',
+    'proxy_edit_btn',
+    'proxy_enable_btn',
+    'proxy_gb',
+    'proxy_gen_login',
+    'proxy_hide_password',
+    'proxy_http_disabled',
+    'proxy_http_enabled',
+    'proxy_http_enabled_hint',
+    'proxy_http_off_key',
+    'proxy_http_port',
+    'proxy_install_http_enabled',
+    'proxy_install_http_enabled_hint',
+    'proxy_install_http_port',
+    'proxy_install_http_port_hint',
+    'proxy_key_btn',
+    'proxy_key_copied',
+    'proxy_key_hint',
+    'proxy_key_note',
+    'proxy_key_title',
+    'proxy_key_unavailable',
+    'proxy_limits_title',
+    'proxy_listener_http_off',
+    'proxy_listener_socks_off',
+    'proxy_listener_type',
+    'proxy_listener_type_hint',
+    'proxy_listening',
+    'proxy_load_error',
+    'proxy_log_days',
+    'proxy_log_days_hint',
+    'proxy_log_format',
+    'proxy_log_format_hint',
+    'proxy_log_format_vars',
+    'proxy_login',
+    'proxy_login_invalid',
+    'proxy_maxconn_hint',
+    'proxy_maxconn_label',
+    'proxy_maxconn_placeholder',
+    'proxy_mbps',
+    'proxy_name_required',
+    'proxy_no_bind',
+    'proxy_no_limit',
+    'proxy_none',
+    'proxy_not_set',
+    'proxy_password',
+    'proxy_password_hint',
+    'proxy_password_invalid',
+    'proxy_period_day',
+    'proxy_period_month',
+    'proxy_period_week',
+    'proxy_port_busy_msg',
+    'proxy_port_busy_unknown',
+    'proxy_port_check_failed',
+    'proxy_port_checking',
+    'proxy_port_free_msg',
+    'proxy_port_invalid_msg',
+    'proxy_port_not_checked',
+    'proxy_quota',
+    'proxy_quota_label',
+    'proxy_quota_period',
+    'proxy_rate_in',
+    'proxy_rate_out',
+    'proxy_recreate_btn',
+    'proxy_recreate_sub',
+    'proxy_recreate_text',
+    'proxy_recreate_title',
+    'proxy_regen_password',
+    'proxy_saving',
+    'proxy_settings_btn',
+    'proxy_settings_saved',
+    'proxy_settings_title',
+    'proxy_settings_warning',
+    'proxy_show_password',
+    'proxy_socks_port',
+    'proxy_socks_port_hint',
+    'proxy_speed',
+    'proxy_status_active',
+    'proxy_status_conn_limit',
+    'proxy_status_disabled',
+    'proxy_status_quota_exhausted',
+    'proxy_type_both',
+    'proxy_type_hint',
+    'proxy_type_http',
+    'proxy_type_label',
+    'proxy_type_socks5',
+    'proxy_upstream',
+    'proxy_upstream_hint',
+    'proxy_upstream_host',
+    'proxy_upstream_login',
+    'proxy_upstream_pass',
+    'proxy_upstream_port',
+    'proxy_upstream_title',
+    'proxy_upstream_type',
+}
+
 PRE_PANEL_ACCESS_KEYS_SHA256 = 'c70dff505a825b0a8506b2d1ca7d76fca9378e3f9514cc44231f7fd2a847af36'
 # Keys of the "Copy instance" panel: a later addition, declared here so the
 # frozen catalogue hash keeps guarding the original keys.
@@ -190,7 +322,7 @@ COPY_INSTANCE_KEYS = {
     "copy_instance_running", "copy_instance_step", "copy_instance_success",
     "copy_instance_failed", "copy_instance_cancelled", "copy_instance_cancel",
     "copy_instance_close", "copy_instance_log", "copy_instance_connections",
-    "copy_instance_disk_low",
+    "copy_instance_disk_low", "copy_instance_endpoint_conflict",
 }
 PANEL_ACCESS_KEYS = {
     'panel_access_title',
@@ -232,6 +364,7 @@ SUBSCRIPTION_KEYS = {
     'subscription_server_label', 'subscription_server_hint',
     'subscription_path_label', 'subscription_path_hint', 'subscription_push',
     'subscription_name_label', 'subscription_name_hint', 'subscription_copy',
+    'subscription_include_awg', 'subscription_include_awg_hint',
     'vless_enc_btn', 'vless_enc_title', 'vless_enc_subtitle',
     'vless_enc_enable', 'vless_enc_disable', 'vless_enc_state_on',
     'vless_enc_warning', 'vless_enc_xhttp_required', 'vless_enc_apply',
@@ -250,7 +383,57 @@ IPV4_POLICY_KEYS = {
     'ipv4_recreate_confirm', 'ipv4_ingress_saved',
 }
 
-# I1 masking block (per-instance special-junk packet): install and settings.
+# Lazy CodeMirror loader (P6): the one user-visible failure message.
+LAZY_EDITOR_KEYS = {'editor_load_failed'}
+CONFIG_NAME_KEYS = {
+    'config_name_title', 'config_name_for', 'config_name_template_label',
+    'config_name_placeholders_hint', 'config_name_preview_client',
+    'config_name_preview_file', 'config_name_hint', 'config_name_reset',
+}
+
+# Xray egress through WARP (#398): a restored instance with a tunnel and no
+# identity, the address Cloudflare saw, and two job failures that used to
+# show as a generic error.
+XRAY_WARP_EGRESS_KEYS = {'srv_warp_err_needs_rebind', 'srv_warp_instance_egress',
+                         'srv_warp_err_profile_invalid', 'srv_warp_err_arch_unsupported'}
+
+WORKER_KEYS = {
+    'worker_action', 'worker_architecture', 'worker_attachable', 'worker_bind_ip',
+    'worker_certificate', 'worker_checking', 'worker_connect_button',
+    'worker_connect_failed', 'worker_connect_intro', 'worker_connect_title',
+    'worker_connected', 'worker_connecting', 'worker_containers',
+    'worker_containers_paused', 'worker_containers_running', 'worker_containers_stopped',
+    'worker_cpu_cores', 'worker_created', 'worker_credentials_required',
+    'worker_docker_version', 'worker_driver', 'worker_empty', 'worker_events',
+    'worker_forbidden', 'worker_host', 'worker_hostname', 'worker_https_port',
+    'worker_image', 'worker_images', 'worker_install_button', 'worker_install_configured',
+    'worker_install_conflict', 'worker_install_docker_build', 'worker_install_docker_start',
+    'worker_install_failed', 'worker_install_files', 'worker_install_https',
+    'worker_install_intro', 'worker_install_invalid', 'worker_install_invalid_address',
+    'worker_install_node_busy', 'worker_install_not_ready', 'worker_install_output',
+    'worker_install_request_large', 'worker_install_requirements', 'worker_install_running',
+    'worker_install_server_changed', 'worker_install_ssh_connect', 'worker_install_ssh_trust',
+    'worker_install_staging', 'worker_install_storage', 'worker_install_sudo',
+    'worker_install_timeout', 'worker_install_title', 'worker_installing',
+    'worker_setup_intro', 'worker_mode_label', 'worker_install_mode', 'worker_connect_mode',
+    'worker_inventory_unavailable', 'worker_ipv4_gateway', 'worker_ipv4_subnet',
+    'worker_ipv6_gateway', 'worker_ipv6_subnet', 'worker_js_required',
+    'worker_kernel_version', 'worker_load_failed', 'worker_loading', 'worker_manual_guide',
+    'worker_marketplace_desc', 'worker_mem_total', 'worker_networks', 'worker_next',
+    'worker_no', 'worker_no_matches', 'worker_not_configured', 'worker_not_found',
+    'worker_online', 'worker_open', 'worker_operating_system', 'worker_os_type',
+    'worker_page_summary', 'worker_ports', 'worker_previous', 'worker_property',
+    'worker_read_only', 'worker_running', 'worker_scope', 'worker_search_label',
+    'worker_search_placeholder', 'worker_sections', 'worker_settings_health_failed',
+    'worker_settings_invalid', 'worker_settings_request_large', 'worker_settings_server_changed',
+    'worker_setup_instructions', 'worker_setup_link', 'worker_setup_title', 'worker_size',
+    'worker_stack', 'worker_stacks', 'worker_state', 'worker_state_created',
+    'worker_state_dead', 'worker_state_exited', 'worker_state_paused',
+    'worker_state_removing', 'worker_state_restarting', 'worker_state_running',
+    'worker_system', 'worker_tags', 'worker_time', 'worker_token', 'worker_type',
+    'worker_unavailable', 'worker_used', 'worker_value', 'worker_volumes', 'worker_yes',
+}
+
 AWG_I1_KEYS = {
     'awg_i1_ascii_only', 'awg_i1_auto_badge', 'awg_i1_bad_tag',
     'awg_i1_badge_custom', 'awg_i1_canonical_tag',
@@ -272,8 +455,38 @@ AWG_I1_KEYS = {
 # marketplace badge and the operation error share this wording.
 SRV_WARP_NO_AWG_KEYS = {
     'srv_warp_no_awg', 'srv_warp_err_no_awg',
+    # The host-level install refusal now has its own sentence.
+    'srv_warp_err_registered',
+    # Per-instance background failures shown in the WARP card line.
+    'srv_warp_err_install_failed', 'srv_warp_err_repair_failed',
 # Keys of later panels that were merged without registering them here; before
 # this set existed the frozen hash failed on an unchanged catalogue.
+}
+# VPN-карточка на странице сервера подписывает ключ инстанса полем «Контейнер».
+SRV_CARD_CONTAINER_KEYS = {'container'}
+
+# WARP profile import from another panel server (hosts whose provider filters
+# TLS by SNI, so api.cloudflareclient.com is unreachable while the tunnel works).
+SRV_WARP_IMPORT_KEYS = {
+    'srv_warp_import', 'srv_warp_import_title', 'srv_warp_import_hint',
+    'srv_warp_import_no_sources', 'srv_warp_import_source',
+    'srv_warp_import_source_protocol', 'srv_warp_import_target',
+    'srv_warp_import_action',
+    'srv_warp_stage_source', 'srv_warp_stage_handshake',
+    'srv_warp_import_check', 'srv_warp_import_checking',
+    'srv_warp_import_no_usable', 'srv_warp_import_copy_hint',
+    'srv_warp_source_status_ready', 'srv_warp_source_status_can_register',
+    'srv_warp_source_status_blocked', 'srv_warp_source_status_unreachable',
+    'srv_warp_source_status_no_instance', 'srv_warp_source_status_unknown',
+    'srv_warp_err_api_unreachable',
+    'srv_warp_err_registered', 'srv_warp_err_protocol_unsupported',
+    'srv_warp_err_source_required', 'srv_warp_err_source_self',
+    'srv_warp_err_source_not_found', 'srv_warp_err_source_no_targets',
+    'srv_warp_err_source_unreachable', 'srv_warp_err_source_register',
+    'srv_warp_err_handshake', 'srv_warp_err_quota',
+    # Per-instance link/registration failures and the MTU budget error.
+    'srv_warp_err_link_failed', 'srv_warp_err_register_failed',
+    'srv_warp_err_budget',
 }
 LATER_FEATURE_KEYS = {
     'exit_awg3', 'exit_awg3_hint',
@@ -329,6 +542,31 @@ SMARTROUTE_TIMER_KEYS = {
     'smartroute_timer_stale', 'smartroute_timer_armed', 'smartroute_card_warn',
 }
 
+# Smart Route v2 (aggregated RU base + expert direct/exit lists): new keys and
+# the existing keys whose text changed in v2, declared here so the frozen
+# catalogue hash keeps guarding the rest of the original keys.
+SMARTROUTE_V2_KEYS = {
+    'smartroute_expert_title', 'smartroute_expert_hint',
+    'smartroute_exit_subnets', 'smartroute_exit_subnets_hint',
+    'smartroute_dns_conflict', 'smartroute_list_not_ready',
+    'smartroute_disable_ru_exit_warning',
+    'exit_dns_smartroute_hint', 'exit_dns_smartroute_confirm',
+}
+
+# Per-instance WARP exit (cloud button + popup): a later addition, declared
+# here so the frozen catalogue hash keeps guarding the original keys.
+SRV_WARP_INSTANCE_KEYS = {
+    'srv_warp_instance_btn_title', 'srv_warp_instance_title',
+    'srv_warp_instance_hint', 'srv_warp_instance_toggle',
+    'srv_warp_instance_details', 'srv_warp_instance_proto',
+    'srv_warp_instance_state_label', 'srv_warp_instance_mtu',
+    'srv_warp_instance_dns', 'srv_warp_instance_registered',
+    'srv_warp_instance_quarantine', 'srv_warp_instance_stale',
+    'srv_warp_instance_not_available', 'srv_warp_instance_busy',
+    'srv_warp_instance_yes', 'srv_warp_instance_no',
+    'srv_warp_in_use_alert', 'srv_warp_in_use_err',
+}
+
 # Lifecycle fence banner (#341): a later addition, declared here so the frozen
 # catalogue hash keeps guarding the original keys.
 LIFECYCLE_FENCE_KEYS = {
@@ -336,6 +574,18 @@ LIFECYCLE_FENCE_KEYS = {
     'lifecycle_fence_scope_global', 'lifecycle_fence_server',
     'lifecycle_fence_operation', 'lifecycle_fence_reason',
     'lifecycle_fence_since',
+}
+
+# Self-service deletion (#402): declared here so the frozen catalogue hash
+# keeps guarding the original keys.
+SELF_SERVICE_DELETE_KEYS = {
+    'self_service_delete_counter_unavailable',
+    'self_service_delete_unavailable',
+    'self_service_delete_ssh_failed',
+    'self_service_delete_busy',
+    'self_service_delete_restore_required',
+    'self_service_delete_link_disappeared',
+    'self_service_delete_not_found',
 }
 
 SECURITY_SETUP_KEYS = {
@@ -568,12 +818,19 @@ class TestC6Translations(unittest.TestCase):
                                     - TORRENT_GUARD_KEYS
                                     - TORRENT_PLUGIN_KEYS
                                     - AWG_I1_KEYS - SRV_WARP_NO_AWG_KEYS
+                                    - SRV_WARP_IMPORT_KEYS - SRV_WARP_INSTANCE_KEYS
                                     - COPY_INSTANCE_KEYS - LATER_FEATURE_KEYS
                                     - RELEASE_1811_KEYS - USER_LIMIT_KEYS - TELEGRAM_ACCOUNT_KEYS
                                     - LIFECYCLE_FENCE_KEYS - STORAGE_KEYS
                                     - SUBSCRIPTION_KEYS - CLOSE_KEYS
+                                    - WORKER_KEYS
                                     - SSH_HELP_KEYS - SMARTROUTE_TIMER_KEYS
-                                    - IPV4_POLICY_KEYS - FORK_KEYS))
+                                    - SMARTROUTE_V2_KEYS
+                                    - IPV4_POLICY_KEYS - SRV_CARD_CONTAINER_KEYS
+                                    - SELF_SERVICE_DELETE_KEYS - PROXY_KEYS
+                                    - SRV_WARP_INSTANCE_KEYS - LAZY_EDITOR_KEYS
+                                    - XRAY_WARP_EGRESS_KEYS - CONFIG_NAME_KEYS - FORK_KEYS
+                                    - WORKER_KEYS - SRV_WARP_IMPORT_KEYS))
         self.assertEqual(hashlib.sha256(previous.encode('utf-8')).hexdigest(),
                          PRE_PANEL_ACCESS_KEYS_SHA256,
                          'Existing catalogue changed outside the declared additions')
@@ -584,7 +841,13 @@ class TestC6Translations(unittest.TestCase):
             for key in (NEW_KEYS | PANEL_ACCESS_KEYS | PROTOCOL_UNINSTALL_KEYS
                         | TORRENT_GUARD_KEYS | TORRENT_PLUGIN_KEYS | AWG_I1_KEYS | USER_LIMIT_KEYS | TELEGRAM_ACCOUNT_KEYS
                         | LIFECYCLE_FENCE_KEYS | SUBSCRIPTION_KEYS | CLOSE_KEYS
-                        | SMARTROUTE_TIMER_KEYS | IPV4_POLICY_KEYS):
+                        | WORKER_KEYS
+                        | SMARTROUTE_TIMER_KEYS | SMARTROUTE_V2_KEYS | IPV4_POLICY_KEYS
+                        | SRV_WARP_INSTANCE_KEYS | SRV_WARP_IMPORT_KEYS
+                        | LAZY_EDITOR_KEYS | SRV_CARD_CONTAINER_KEYS
+                        | SRV_WARP_INSTANCE_KEYS | SRV_CARD_CONTAINER_KEYS
+                        | SELF_SERVICE_DELETE_KEYS | PROXY_KEYS | LAZY_EDITOR_KEYS
+                        | XRAY_WARP_EGRESS_KEYS | CONFIG_NAME_KEYS):
                 self.assertIn(key, data)
                 self.assertTrue(str(data[key]).strip(), "%s empty in %s" % (key, locale))
 

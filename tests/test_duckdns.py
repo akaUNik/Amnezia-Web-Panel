@@ -71,7 +71,7 @@ class UpdateIpTests(unittest.TestCase):
 
 class ContainerRenewalTests(unittest.TestCase):
     def test_monitor_renews_daily_and_reloads_only_after_success(self):
-        settings = {'duckdns': {'enabled': True, 'domain': 'panel.duckdns.org', 'token': 'test'}}
+        settings = {'duckdns': {'enabled': True, 'domain': 'my-panel.duckdns.org', 'token': 'test'}}
         with mock.patch.object(panel, 'DUCKDNS_STATE_DIR', '/app/data/duckdns'), \
              mock.patch.object(panel, 'load_data', return_value={'settings': settings}), \
              mock.patch.object(panel, '_duckdns_update_ip', return_value=(True, 'OK')), \
@@ -86,9 +86,9 @@ class ContainerRenewalTests(unittest.TestCase):
     def test_renew_uses_persistent_acme_home_and_saved_token(self):
         with mock.patch.object(panel, 'DUCKDNS_ACME_HOME', '/app/data/duckdns/acme'), \
              mock.patch.object(panel.subprocess, 'run', return_value=mock.Mock(returncode=2)) as run:
-            panel._duckdns_renew('panel.duckdns.org', 'saved-token')
+            panel._duckdns_renew('my-panel.duckdns.org', 'saved-token')
         self.assertEqual(run.call_args.args[0], ['/app/data/duckdns/acme/acme.sh', '--home',
-                         '/app/data/duckdns/acme', '--renew', '-d', 'panel.duckdns.org'])
+                         '/app/data/duckdns/acme', '--renew', '-d', 'my-panel.duckdns.org'])
         self.assertEqual(run.call_args.kwargs['env']['DuckDNS_Token'], 'saved-token')
 
 

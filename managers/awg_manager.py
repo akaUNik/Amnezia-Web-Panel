@@ -236,6 +236,9 @@ EXIT_CONF = f'{EXIT_DIR}/exit0.conf'
 EXIT_CONF_BACKUP = f'{EXIT_DIR}/exit0.conf.failover-bak'
 EXIT_KEY = f'{EXIT_DIR}/exit_private.key'
 EXIT_IFACE = 'exit0'
+# Sentinel: "the prefetch has no exit block for this instance", distinct from
+# None ("the instance has no exit link file"), so the caller falls back to SSH.
+_EXIT_MISS = object()
 EXIT_TABLE = 200
 EXIT_MTU = 1420
 
@@ -538,6 +541,56 @@ def transport_overhead(awg_params):
             + _param_max(params.get('content_padding_addition')))
 
 
+def warp_peer_allowed_ips(warp_ctx):
+    """Client ``AllowedIPs`` for a warp-linked instance.
+
+    Both default routes are advertised by default: AmneziaVPN treats
+    AllowedIPs without ``::/0`` as a non-full-tunnel server and disables split
+    tunneling in the UI (#158/#193). A warp budget below 1280 cannot carry
+    IPv6 at all (RFC 8200) and strict clients refuse such a config, so that
+    case asks for IPv4 only instead of advertising a route that cannot work.
+    """
+    if warp_ctx and warp_ctx.get('active'):
+        try:
+            budget = int(warp_ctx.get('client_mtu') or 0)
+        except (TypeError, ValueError):
+            budget = 0
+        if 0 < budget < MIN_CLIENT_MTU:
+            return '0.0.0.0/0'
+    return '0.0.0.0/0, ::/0'
+
+
+def warp_fix_saved_config(config_text, warp_ctx):
+    """Bring a saved customConfig in line with an active WARP budget.
+
+    Saved configs are returned verbatim by ``get_client_config``, so clients
+    linked under the old 1220 cap would keep handing out a config that
+    Windows/Apple refuse to import even after the cap was corrected. The
+    stored text stays untouched; only the served copy is normalized.
+    """
+    if not (warp_ctx and warp_ctx.get('active')):
+        return config_text
+    try:
+        budget = int(warp_ctx.get('client_mtu') or 0)
+    except (TypeError, ValueError):
+        return config_text
+    if not budget:
+        return config_text
+    # Saved configs may be CRLF (they are stored verbatim); Python's `$` in
+    # MULTILINE mode stops before `\n`, leaving `\r` in the matched line.
+    crlf = '\r\n' in config_text
+    text = config_text.replace('\r\n', '\n').replace('\r', '\n')
+    fixed = re.sub(r'(?m)^[ \t]*MTU[ \t]*=[ \t]*\d+[ \t]*$',
+                   'MTU = %d' % budget, text)
+    if 0 < budget < MIN_CLIENT_MTU:
+        # Only the panel's own full-tunnel line is safe to narrow; a manually
+        # edited AllowedIPs list must stay as the operator wrote it.
+        fixed = re.sub(
+            r'(?m)^([ \t]*AllowedIPs[ \t]*=[ \t]*)0\.0\.0\.0/0[ \t]*,[ \t]*::/0[ \t]*$',
+            r'\g<1>0.0.0.0/0', fixed)
+    return fixed.replace('\n', '\r\n') if crlf else fixed
+
+
 def safe_client_mtu(awg_params, link_mtu=DEFAULT_LINK_MTU):
     """Largest client MTU whose worst-case data packet still fits the link.
 
@@ -778,6 +831,69 @@ def generate_transit_params(awg3=False):
     params['transport_packet_junk_size'] = str(AWG3_MIN_JUNK_SIZE)
     params['content_padding_addition'] = TRANSIT_AWG3_PADDING
     return {k: v for k, v in params.items() if k in wanted}
+
+
+# ----- start.sh delivery -----
+# `docker cp` keeps the mode of the source file, and the entrypoint is
+# ["dumb-init", "/opt/amnezia/start.sh"]. A script that lands as 0644 cannot
+# be executed: the container dies with 'Permission denied' (exit 2) and
+# Docker restarts it forever. `docker exec chmod` cannot repair it - the
+# container is already down, which is exactly when it is needed. The fixes
+# below therefore work on the host copy, which docker accepts for stopped
+# containers too.
+START_SCRIPT_PATH = '/opt/amnezia/start.sh'
+
+
+def start_script_mode(ssh, container, path=START_SCRIPT_PATH):
+    """Permission bits of the in-container script, or None when unreadable."""
+    token = os.urandom(6).hex()
+    tmp = f'/tmp/amnezia-start-mode-{token}.sh'
+    try:
+        _out, _err, code = ssh.run_sudo_command(
+            f'docker cp {shlex.quote(container)}:{shlex.quote(path)} '
+            f'{shlex.quote(tmp)}')
+        if code != 0:
+            return None
+        out, _err, code = ssh.run_sudo_command(f'stat -c %a {shlex.quote(tmp)}')
+        if code != 0:
+            return None
+    finally:
+        ssh.run_sudo_command(f'rm -f {shlex.quote(tmp)}')
+    try:
+        return int((out or '').strip().splitlines()[-1], 8)
+    except (IndexError, ValueError):
+        return None
+
+
+def ensure_start_script_executable(ssh, container, path=START_SCRIPT_PATH):
+    """Restore the executable bit on the entrypoint script.
+
+    Returns (ok, detail). Repairing needs a round trip through the host:
+    the container may be stopped, so neither `docker exec` nor a bind-path
+    chmod is available.
+    """
+    token = os.urandom(6).hex()
+    tmp = f'/tmp/amnezia-start-fix-{token}.sh'
+    try:
+        _out, err, code = ssh.run_sudo_command(
+            f'docker cp {shlex.quote(container)}:{shlex.quote(path)} '
+            f'{shlex.quote(tmp)}')
+        if code != 0:
+            return False, (err or 'cannot read the script').strip()
+        _out, err, code = ssh.run_sudo_command(f'chmod 755 {shlex.quote(tmp)}')
+        if code != 0:
+            return False, (err or 'cannot chmod the script copy').strip()
+        _out, err, code = ssh.run_sudo_command(
+            f'docker cp {shlex.quote(tmp)} '
+            f'{shlex.quote(container)}:{shlex.quote(path)}')
+        if code != 0:
+            return False, (err or 'cannot write the script back').strip()
+    finally:
+        ssh.run_sudo_command(f'rm -f {shlex.quote(tmp)}')
+    mode = start_script_mode(ssh, container, path)
+    if mode is None:
+        return False, 'script mode unreadable after repair'
+    return bool(mode & 0o111), f'mode {mode:o}'
 
 
 class AWGManager:
@@ -1061,7 +1177,7 @@ class AWGManager:
     def _host_ipv6_info(self):
         """Global addresses, default route and the system IPv6 switch.
 
-        Все пять host-проб идут одним SSH-вызовом: на MAMKAM каждая лишняя
+        Все пять host-проб идут одним SSH-вызовом: на host-b каждая лишняя
         команда стоила ~0.2-0.4 с, а /ip-status вызывается на каждой загрузке
         страницы и раз в минуту поллингом.
         """
@@ -1855,6 +1971,7 @@ class AWGManager:
             f'docker cp {backup}:{awg_dir}/. {tmp_dir}/ && '
             f'docker cp {tmp_dir}/. {container}:{awg_dir}/ && '
             f'docker cp {backup}:/opt/amnezia/start.sh {tmp_dir}/start.sh && '
+            f'chmod 755 {tmp_dir}/start.sh && '
             f'docker cp {tmp_dir}/start.sh {container}:/opt/amnezia/start.sh && '
             f'rm -rf {tmp_dir}')
         if code != 0:
@@ -2209,14 +2326,20 @@ docker --version
 
     # ----- batched status prefetch: one SSH command for every AWG container -----
 
-    def prefetch_awg_state(self, protocol_types):
-        """Populate ssh._awg_batch with configs and clients tables.
+    def prefetch_awg_state(self, protocol_types, exit_protocols=None):
+        """Populate ssh._awg_batch with configs, clients tables and exit links.
 
         A /check used to spend 3-4 SSH round trips per running AWG instance
-        (config, awg params, clientsTable). On high-latency servers this was
-        the bulk of the wait. Here a single command dumps everything for all
-        running AWG containers; _get_server_config/_get_clients_table then
-        read from the cache. The cache lives only for this request (TTL)."""
+        (config, awg params, clientsTable) plus one `exit_link_status` per
+        linked instance. On high-latency servers this was the bulk of the wait.
+        Here a single command dumps everything for all running AWG containers;
+        _get_server_config/_get_clients_table/_batched_exit_link then read from
+        the cache. The cache lives only for this request (TTL).
+
+        `exit_protocols` is the subset that has an exit link in data.json; only
+        those containers get the extra `wg show exit0` block. The manager has no
+        access to the panel data, so the caller passes it explicitly.
+        """
         containers = []
         for proto in protocol_types:
             cname = self._container_name(proto)
@@ -2235,10 +2358,52 @@ docker --version
         # Unique marker per call so concurrent/interleaved prefetches
         # cannot confuse each other's split boundaries.
         clients_marker = '@@CLIENTS_' + uuid.uuid4().hex + '@@'
+        # Exit-link sections: one block per instance that has a link. The
+        # three `show` outputs are separated by `---` INSIDE their own block,
+        # and the block is delimited by unique markers, so `_parse_wg_peer_lists`
+        # never sees the `---` of another container.
+        exit_marker = '@@EXIT_' + uuid.uuid4().hex + '@@'
+        exit_rc_marker = '@@EXITRC_' + uuid.uuid4().hex + '@@'
+        # container name -> wg binary. _wg_binary keys on the protocol, while
+        # the loop walks container names, so the map is built up front.
+        bin_by_container = {}
+        exit_containers = []
+        exit_set = set(exit_protocols or ())
+        for proto in protocol_types:
+            cname = self._container_name(proto)
+            if cname not in containers:
+                continue
+            bin_by_container[cname] = self._wg_binary(proto)
+            if proto in exit_set:
+                exit_containers.append(cname)
+        exit_script = ''
+        for cname in exit_containers:
+            wg_bin = bin_by_container.get(cname) or 'awg'
+            # `rc=$?` right after the test: inside the outer loop the shell
+            # only reports the loop's status, so "file missing" (9) and "show
+            # failed" (non-zero) would both be lost. An `echo` follows every
+            # payload so a file without a trailing newline cannot glue its
+            # last line to the marker.
+            exit_script += (
+                # The exit block is emitted after the container loop, so the
+                # container name must be literal here: `$c` is unset there.
+                'echo "' + exit_marker + ' ' + cname + '"; '
+                'docker exec "' + cname + '" sh -c \''
+                # `test -f` answers 1, while the direct path uses `|| exit 9`:
+                # map it to 9 so both paths report "no link file" identically.
+                f'if [ -f {EXIT_CONF} ]; then rc=0; else rc=9; fi; echo; '
+                'echo "' + exit_rc_marker + ' $rc"; '
+                '[ "$rc" = 0 ] || exit 0; '
+                f'{wg_bin} show {EXIT_IFACE} latest-handshakes; echo; '
+                'echo ---; '
+                f'{wg_bin} show {EXIT_IFACE} transfer; echo; '
+                'echo ---; '
+                f'{wg_bin} show {EXIT_IFACE} endpoints; echo\'; '
+            )
         # The trailing `echo` inside sh -c matters: when awg0.conf or
         # clientsTable has no trailing newline, `cat` leaves the cursor
         # mid-line and the next marker gets glued to the payload's last
-        # line (observed on FIRSTBYTE: all three containers' dumps merged
+        # line (observed on host-c: all three containers' dumps merged
         # into one section -> the awg2 card counted ~120 union peers).
         cmd = (
             'for c in ' + ' '.join(containers) + '; do '
@@ -2246,7 +2411,8 @@ docker --version
             'docker exec "$c" sh -c \'cat /opt/amnezia/awg/awg0.conf 2>/dev/null; '
             'echo; echo "' + clients_marker + '"; '
             'cat /opt/amnezia/awg/clientsTable 2>/dev/null; echo\'; '
-            'done'
+            'done; '
+            + exit_script
         )
         out, err, code = self._run_script(cmd, timeout=60)
         if code != 0:
@@ -2256,12 +2422,23 @@ docker --version
             with _awg_batch_lock_of(self.ssh):
                 self.ssh._awg_batch = None
             return
+        # Exit blocks are appended AFTER the container loop, so they must be
+        # cut off before the clients split runs: otherwise the last
+        # container's clientsTable would swallow the whole exit tail and stop
+        # being valid JSON, dropping its batch entry on every check.
+        container_out = out or ''
+        exit_out = ''
+        if exit_containers:
+            exit_at = container_out.find(exit_marker)
+            if exit_at != -1:
+                exit_out = container_out[exit_at:]
+                container_out = container_out[:exit_at]
         batch = {}
         current = None
         # Belt and braces: split on markers found anywhere in the stream,
         # not only at line start, so even a glued marker still separates
         # sections (the payload fragment before it stays with its owner).
-        for piece in re.split(r'(@@CONTAINER@@ [^\n]+|' + re.escape(clients_marker) + ')', out or ''):
+        for piece in re.split(r'(@@CONTAINER@@ [^\n]+|' + re.escape(clients_marker) + ')', container_out):
             if piece.startswith('@@CONTAINER@@ '):
                 current = piece.split(' ', 1)[1].strip()
                 batch[current] = {'config': [], 'clients': [], 'part': 'config'}
@@ -2269,6 +2446,32 @@ docker --version
                 batch[current]['part'] = 'clients'
             elif current:
                 batch[current][batch[current]['part']].extend(piece.splitlines())
+        # Exit-link blocks live after all container dumps, each opened by its
+        # own marker with the container name. `---` separators stay inside the
+        # block: the block is cut on markers, never on `---`.
+        exit_data = {}
+        exit_current = None
+        if exit_containers and exit_out:
+            exit_chunks = re.split(
+                r'(' + re.escape(exit_marker) + r' [^\n]+)', exit_out)
+            for chunk in exit_chunks:
+                if chunk.startswith(exit_marker + ' '):
+                    exit_current = chunk.split(' ', 1)[1].strip()
+                    exit_data[exit_current] = {'raw': [], 'link_rc': None}
+                    continue
+                if not exit_data or exit_current is None:
+                    continue
+                entry = exit_data[exit_current]
+                # Pull the rc marker out first: it may sit glued to the payload
+                # line (the composite echoes a newline before it, but a file
+                # without a trailing newline still merges them).
+                text = chunk
+                rc_match = re.search(
+                    re.escape(exit_rc_marker) + r' (-?\d+)', text)
+                if rc_match:
+                    entry['link_rc'] = int(rc_match.group(1))
+                    text = (text[:rc_match.start()] + text[rc_match.end():])
+                entry['raw'].extend(text.splitlines())
         with _awg_batch_lock_of(self.ssh):
             self.ssh._awg_batch = {
                 '_ts': time.time(),
@@ -2277,7 +2480,54 @@ docker --version
                            'clients': '\n'.join(parts['clients'])}
                     for name, parts in batch.items()
                 },
+                'exit': {
+                    name: {'raw': '\n'.join(parts['raw']),
+                           'link_rc': parts['link_rc']}
+                    for name, parts in exit_data.items()
+                },
             }
+
+    def _batched_exit_link(self, protocol_type, now=None):
+        """Exit-link state from the /check prefetch, or _EXIT_MISS when absent.
+
+        Returns the same shape as `exit_link_status`; "file absent" (rc 9)
+        answers None (exactly like the direct path), a failed `wg show` answers
+        an error dict. _EXIT_MISS means "no batched answer", so the caller
+        falls back to the direct SSH read instead of inventing a state.
+        """
+        with _awg_batch_lock_of(self.ssh):
+            batch = getattr(self.ssh, '_awg_batch', None)
+            if not isinstance(batch, dict):
+                return _EXIT_MISS
+            stamp = batch.get('_ts', 0)
+            if not isinstance(stamp, (int, float)) or time.time() - stamp > 15:
+                return _EXIT_MISS
+            entries = batch.get('exit')
+            entry = entries.get(self._container_name(protocol_type)) if isinstance(entries, dict) else None
+        if not isinstance(entry, dict):
+            return _EXIT_MISS
+        link_rc = entry.get('link_rc')
+        if link_rc == 9:
+            return None
+        if link_rc not in (0, None):
+            detail = (entry.get('raw') or '').strip()
+            return {'up': False, 'handshake_age': None, 'rx_bytes': 0,
+                    'tx_bytes': 0, 'endpoint': '',
+                    'error': detail or f'exit-link probe failed (rc {link_rc})'}
+        raw = entry.get('raw') or ''
+        if not raw.strip():
+            return _EXIT_MISS
+        peers = self._parse_wg_peer_lists(raw)
+        peer = next(iter(peers.values()), {})
+        handshake = peer.get('latest_handshake', 0)
+        age = int((now or time.time()) - handshake) if handshake else None
+        return {
+            'up': age is not None and 0 <= age < EXIT_HANDSHAKE_UP_SECONDS,
+            'handshake_age': age,
+            'rx_bytes': peer.get('rx_bytes', 0),
+            'tx_bytes': peer.get('tx_bytes', 0),
+            'endpoint': peer.get('endpoint', ''),
+        }
 
     @staticmethod
     def _parse_exit_link_output(out):
@@ -2331,7 +2581,7 @@ docker --version
         """Один SSH-вызов на весь IPv6-статус всех запущенных инстансов.
 
         get_ip_status раньше тратил 2-4 команды на инстанс (disable_ipv6,
-        exit0.conf, конфиг, clientsTable): на MAMKAM это 30 команд и ~7.7 с
+        exit0.conf, конфиг, clientsTable): на host-b это 30 команд и ~7.7 с
         на каждой загрузке страницы и раз в минуту поллингом. Здесь всё это
         снимается одним композитным вызовом и кладётся в тот же ssh._awg_batch,
         который читают _get_server_config/_get_clients_table, поэтому
@@ -2356,7 +2606,7 @@ docker --version
         disable_marker = '@@DISABLE_' + uuid.uuid4().hex + '@@'
         exit_marker = '@@EXIT_' + uuid.uuid4().hex + '@@'
         container_marker = '@@CONTAINER_' + uuid.uuid4().hex + '@@'
-        # Всё по одному контейнеру снимается ОДНИМ `docker exec`: на MAMKAM
+        # Всё по одному контейнеру снимается ОДНИМ `docker exec`: на host-b
         # сам exec стоит ~0.25 с, и четыре отдельных exec на инстанс (28 на
         # сервер) съедали больше, чем экономили убранные SSH-круги.
         # `rc=$?` снимается сразу после команды, перевод строки добавляется
@@ -3400,14 +3650,39 @@ fi
 
     def _write_start_script(self, protocol_type=None, config_path=None,
                             warp_ctx=None):
-        """Put a freshly rendered start.sh into the container (no restart)."""
+        """Put a freshly rendered start.sh into the container (no restart).
+
+        The executable bit is set on the host copy before `docker cp`, which
+        preserves the source mode. Doing it in the container is not enough:
+        `docker exec chmod` fails while the container is stopped and leaves a
+        0644 entrypoint behind, so the next `docker start` never comes up.
+        """
         container_name = self._container_name(protocol_type)
         self.ssh.upload_file(
             self._render_start_script(protocol_type, config_path, warp_ctx=warp_ctx),
             "/tmp/_amnz_start.sh")
-        self.ssh.run_sudo_command(f"docker cp /tmp/_amnz_start.sh {container_name}:/opt/amnezia/start.sh")
-        self.ssh.run_sudo_command(f"docker exec {container_name} chmod +x /opt/amnezia/start.sh")
-        self.ssh.run_command("rm -f /tmp/_amnz_start.sh")
+        try:
+            _out, err, code = self.ssh.run_sudo_command(
+                "chmod 755 /tmp/_amnz_start.sh")
+            if code != 0:
+                raise RuntimeError(
+                    f'cannot mark start.sh executable: {(err or "").strip()}')
+            _out, err, code = self.ssh.run_sudo_command(
+                f"docker cp /tmp/_amnz_start.sh "
+                f"{container_name}:{START_SCRIPT_PATH}")
+            if code != 0:
+                raise RuntimeError(
+                    f'cannot install start.sh into {container_name}: '
+                    f'{(err or "").strip()}')
+        finally:
+            self.ssh.run_command("rm -f /tmp/_amnz_start.sh")
+        mode = start_script_mode(self.ssh, container_name)
+        if mode is None:
+            logger.warning("start.sh mode in %s is unreadable", container_name)
+        elif not mode & 0o111:
+            raise RuntimeError(
+                f'{container_name}:{START_SCRIPT_PATH} is not executable '
+                f'(mode {mode:o})')
 
     def _upload_start_script(self, protocol_type=None, warp_ctx=None):
         """Write the start script and restart the container to run it."""
@@ -3892,6 +4167,11 @@ x_warp_up() {
         """Live state of the link: None when the container has no link file,
         otherwise up/handshake age/transfer/endpoint of the exit peer."""
         container_name = self._container_name(protocol_type)
+        # A /check prefetch may already have this instance's exit block; use it
+        # instead of spending another SSH round trip.
+        batched = self._batched_exit_link(protocol_type, now=now)
+        if batched is not _EXIT_MISS:
+            return batched
         wg_bin = self._wg_binary(protocol_type)
         out, err, code = self.ssh.run_sudo_command(
             f"docker exec -i {container_name} sh -c 'test -f {EXIT_CONF} || exit 9; "
@@ -4085,13 +4365,19 @@ x_warp_up() {
                     # batch entry must contain ONE container's files. A mixed
                     # entry (config of container A + clientsTable of container
                     # B) once painted 68 of 71 awg2 peers as 'External' on
-                    # NATA: the table pubkeys must exist in the SAME entry's
+                    # host-a: the table pubkeys must exist in the SAME entry's
                     # config; otherwise drop the entry and read directly.
                     conf_text = batch.get('config') or ''
                     pubkeys = set(re.findall(
                         r'^\s*PublicKey\s*=\s*(\S+)', conf_text, re.MULTILINE))
+                    # A disabled peer is deliberately absent from awg0.conf
+                    # (toggle_client rewrites the file without its [Peer]), so
+                    # it must not fail the integrity check for the whole
+                    # instance. Strictly `is False`: an absent flag means the
+                    # peer is enabled and must still be verified.
                     missing = [c.get('clientId', '') for c in data
-                               if c.get('clientId', '') not in pubkeys]
+                               if c.get('clientId', '') not in pubkeys
+                               and (c.get('userData') or {}).get('enabled') is not False]
                     if missing:
                         logger.warning(
                             f"clientsTable {container_name} from prefetch is "
@@ -5141,12 +5427,11 @@ AllowedIPs = {allowed_ips}
                     continue
                 config_lines.append(f"{config_key} = {val}")
 
-        # Always advertise both default routes in the *client* config.
-        # AmneziaVPN treats AllowedIPs without ::/0 as a non-full-tunnel
-        # server and disables split tunneling in the UI (#158/#193).
+        # Always advertise both default routes in the *client* config unless
+        # the warp budget is too small for IPv6; see warp_peer_allowed_ips.
         # This does not assign the client an IPv6 address or enable AWG_IPV6;
         # server-side peer AllowedIPs stay IPv4-only unless client_ipv6 is set.
-        peer_allowed_ips = "0.0.0.0/0, ::/0"
+        peer_allowed_ips = warp_peer_allowed_ips(warp_ctx)
 
         client_config = "[Interface]\n" + "\n".join(config_lines) + f"""
 
@@ -5184,7 +5469,8 @@ PersistentKeepalive = 25
 
         ud = client.get('userData', {})
         if ud.get('customConfig'):
-            return split_tunnel.apply_to_config(ud['customConfig'])
+            return split_tunnel.apply_to_config(
+                warp_fix_saved_config(ud['customConfig'], warp_ctx))
         client_priv_key = ud.get('clientPrivateKey', '')
         client_ip = ud.get('clientIp', '')
         psk = ud.get('psk', '')
@@ -5263,8 +5549,9 @@ PersistentKeepalive = 25
                     continue
                 config_lines.append(f"{config_key} = {val}")
 
-        # See the client-creation path: always include ::/0 for Amnezia split tunneling.
-        peer_allowed_ips = "0.0.0.0/0, ::/0"
+        # See the client-creation path: both default routes for Amnezia split
+        # tunneling, IPv4 only once the warp budget drops under the IPv6 floor.
+        peer_allowed_ips = warp_peer_allowed_ips(warp_ctx)
 
         config = "[Interface]\n" + "\n".join(config_lines) + f"""
 
@@ -5276,6 +5563,24 @@ Endpoint = {server_host}:{public_port or port}
 PersistentKeepalive = 25
 """
         return split_tunnel.apply_to_config(config)
+
+    @staticmethod
+    def _config_without_peer(config, client_id):
+        sections = re.split(
+            r'(?=^[ \t]*\[(?:Interface|Peer)\][ \t]*(?:#[^\r\n]*)?\r?$)',
+            config, flags=re.MULTILINE | re.IGNORECASE,
+        )
+        kept = []
+        for section in sections:
+            if re.match(r'[ \t]*\[Peer\]', section, re.IGNORECASE):
+                key = re.search(
+                    r'^[ \t]*PublicKey[ \t]*=[ \t]*([^\s#]+)', section,
+                    re.MULTILINE | re.IGNORECASE,
+                )
+                if key and key.group(1) == client_id:
+                    continue
+            kept.append(section)
+        return ''.join(kept)
 
     @_serialized_table_write
     def toggle_client(self, protocol_type, client_id, enable):
@@ -5390,16 +5695,7 @@ PersistentKeepalive = 25
                     table_changed = True
                     break
 
-            sections = config.split('[')
-            new_sections = []
-            for section in sections:
-                if not section.strip():
-                    continue
-                if client_id in section:
-                    continue
-                new_sections.append(section)
-
-            new_config = '[' + '['.join(new_sections)
+            new_config = self._config_without_peer(config, client_id)
             self.ssh.upload_file(self._normalize_server_config(new_config), "/tmp/_amnz_config.conf")
             self.ssh.run_sudo_command(
                 f"docker cp /tmp/_amnz_config.conf {container_name}:{config_path}"
@@ -5486,17 +5782,7 @@ PersistentKeepalive = 25
         # Get current config
         config = self._get_server_config(protocol_type)
 
-        # Split by [Peer] sections and remove the matching one
-        sections = config.split('[')
-        new_sections = []
-        for section in sections:
-            if not section.strip():
-                continue
-            if client_id in section:
-                continue
-            new_sections.append(section)
-
-        new_config = '[' + '['.join(new_sections)
+        new_config = self._config_without_peer(config, client_id)
 
         # Upload new config into container via SFTP + docker cp
         self.ssh.upload_file(self._normalize_server_config(new_config), "/tmp/_amnz_config.conf")

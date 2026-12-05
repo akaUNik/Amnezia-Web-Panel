@@ -10,6 +10,12 @@ import time
 logger = logging.getLogger(__name__)
 
 
+def _warp_throwaway_key():
+    """A WireGuard private key that is valid to the core and to nobody else."""
+    import warp_service as ws
+    return ws.warp_throwaway_key()
+
+
 class BackupManager:
     """Create/list downloadable protocol backups on the remote server.
 
@@ -127,9 +133,14 @@ class BackupManager:
             paths['host'] = ['/opt/amnezia/adguard']
             paths['container'] = ['/opt/adguardhome/conf', '/opt/adguardhome/work']
         elif base == 'socks5':
+            # /etc/3proxy в контейнерах — read-only bind-mount каталога с
+            # хоста. Поэтому восстановление идёт только через host-пути:
+            # `docker exec rm -rf /etc/3proxy` падает с «Device or resource
+            # busy», а содержимое и так читается из смонтированного каталога.
             config_dir = inst_path('/opt/amnezia/socks5proxy')
-            paths['host'] = [config_dir]
-            paths['container'] = ['/etc/3proxy']
+            http_config_dir = inst_path('/opt/amnezia/httpproxy')
+            paths['host'] = [config_dir, http_config_dir]
+            paths['container'] = []
         elif base == 'nginx':
             paths['host'] = ['/opt/amnezia/nginx']
             paths['container'] = ['/etc/nginx/conf.d', '/usr/share/nginx/html']
@@ -141,6 +152,21 @@ class BackupManager:
             paths['container'] = [f'/opt/amnezia/{base}']
 
         return paths
+
+    def _backup_containers(self, protocol, container_name):
+        """Контейнеры, из которых в бэкап копируется /etc/3proxy.
+
+        Для socks5 это SOCKS5-контейнер и, если он есть, HTTP-контейнер:
+        у каждого свой конфиг, объединённый каталог на хосте их не заменяет.
+        """
+        names = [str(container_name or '')]
+        if self.proto_base(protocol) == 'socks5':
+            idx = self.proto_instance(protocol)
+            http_name = ('amnezia-httpproxy' if idx <= 1
+                         else f'amnezia-httpproxy-{idx}')
+            if http_name not in names:
+                names.append(http_name)
+        return [name for name in names if name]
 
     def list_backups(self, protocol):
         safe_proto = self.safe_protocol(protocol)
@@ -178,6 +204,9 @@ class BackupManager:
         safe_proto_q = shlex.quote(safe_proto)
         container_q = shlex.quote(str(container_name or ''))
         backup_dir_q = shlex.quote(backup_dir)
+        warp_throwaway_q = shlex.quote(_warp_throwaway_key())
+        containers_words = ' '.join(
+            shlex.quote(name) for name in self._backup_containers(protocol, container_name))
 
         script = f"""
 set -eu
@@ -186,6 +215,7 @@ protocol={protocol_q}
 safe_proto={safe_proto_q}
 container={container_q}
 backup_dir={backup_dir_q}
+warp_throwaway={warp_throwaway_q}
 timestamp=$(date -u +%Y%m%dT%H%M%SZ)
 work_dir=$(mktemp -d /tmp/amnezia-backup-${{safe_proto}}.XXXXXX)
 cleanup() {{ rm -rf "$work_dir"; }}
@@ -207,22 +237,74 @@ copy_host_path() {{
   fi
 }}
 copy_container_path() {{
-  src="$1"
-  if [ -n "$container" ] && docker inspect "$container" >/dev/null 2>&1; then
-    mkdir -p "$work_dir/container$(dirname "$src")"
-    docker cp "$container:$src" "$work_dir/container$src" >/dev/null 2>&1 || true
+  cname="$1"
+  src="$2"
+  if [ -n "$cname" ] && docker inspect "$cname" >/dev/null 2>&1; then
+    if [ "$cname" = "$container" ]; then
+      dest_root="$work_dir/container"
+    else
+      dest_root="$work_dir/docker/$cname"
+    fi
+    mkdir -p "$dest_root$(dirname "$src")"
+    docker cp "$cname:$src" "$dest_root$src" >/dev/null 2>&1 || true
   fi
 }}
 for p in {host_paths}; do copy_host_path "$p"; done
-for p in {container_paths}; do copy_container_path "$p"; done
+for c in {containers_words}; do
+  for p in {container_paths}; do copy_container_path "$c" "$p"; done
+done
 for root in "$work_dir/host" "$work_dir/container"; do
-  rm -rf "$root/opt/amnezia/awg/warp" "$root/opt/amnezia/exit/warp"
+  rm -rf "$root/opt/amnezia/awg/warp" "$root/opt/amnezia/exit/warp" "$root"/opt/amnezia/xray*/warp
   rm -f "$root/opt/amnezia/awg/"warp-link-*
 done
-if [ -n "$container" ] && docker inspect "$container" >/dev/null 2>&1; then
-  docker inspect "$container" > "$work_dir/docker/inspect.json" 2>/dev/null || true
-  docker logs --tail 300 "$container" > "$work_dir/docker/logs-tail.txt" 2>&1 || true
-fi
+# The WARP tunnel an Xray instance egresses through lives in its server.json,
+# private key included, while the identity itself (warp/) is never archived.
+# The key must not be either: it is replaced with a syntactically valid
+# throwaway, so the restored instance keeps the outbound and stays cut off
+# until the panel binds it to a fresh identity.
+scrub_file() {{
+  # via a sibling file and back, so owner and mode of the original survive
+  sed "$1" "$2" > "$2.awp-scrub" && cat "$2.awp-scrub" > "$2"
+  rm -f "$2.awp-scrub"
+}}
+for f in "$work_dir"/host/opt/amnezia/xray*/server.json; do
+  [ -f "$f" ] || continue
+  grep -q '"warp-out"' "$f" || continue
+  account="$(dirname "${{f#"$work_dir/host"}}")/warp/account.toml"
+  # wgcf writes the file through go-toml, which quotes values in single
+  # quotes; a double-quoted one is read all the same
+  key="$(sed -n "s/^private_key *= *['\\\"]\\([^'\\\"]*\\)['\\\"].*/\\1/p" "$account" 2>/dev/null | head -n 1)"
+  if printf '%s\\n' "$key" | grep -Eq '^[A-Za-z0-9+/=]{{43,44}}$'; then
+    # every staged copy of the live key, wherever it landed
+    while IFS= read -r hit; do
+      [ -n "$hit" ] || continue
+      scrub_file "s|$key|$warp_throwaway|g" "$hit"
+    done < <(grep -rlIF -- "$key" "$work_dir" || true)
+    if grep -rqIF -- "$key" "$work_dir"; then
+      echo "WARP: the private key survived the backup scrub" >&2
+      exit 1
+    fi
+  else
+    # No identity to take the key from, yet the configuration egresses through
+    # the tunnel: scrub every WireGuard key of that configuration rather than
+    # risk archiving a working one.
+    for copy in "$f" "$work_dir/container${{f#"$work_dir/host"}}"; do
+      [ -f "$copy" ] || continue
+      scrub_file 's|\\("secretKey"[[:space:]]*:[[:space:]]*"\\)[^"]*\\(".*\\)|\\1'"$warp_throwaway"'\\2|g' "$copy"
+    done
+  fi
+done
+for c in {containers_words}; do
+  if [ -n "$c" ] && docker inspect "$c" >/dev/null 2>&1; then
+    if [ "$c" = "$container" ]; then
+      docker inspect "$c" > "$work_dir/docker/inspect.json" 2>/dev/null || true
+      docker logs --tail 300 "$c" > "$work_dir/docker/logs-tail.txt" 2>&1 || true
+    else
+      docker inspect "$c" > "$work_dir/docker/inspect-$c.json" 2>/dev/null || true
+      docker logs --tail 300 "$c" > "$work_dir/docker/logs-tail-$c.txt" 2>&1 || true
+    fi
+  fi
+done
 archive="$backup_dir/${{safe_proto}}-${{timestamp}}.tar.gz"
 tar -C "$work_dir" -czf "$archive" .
 chmod 0644 "$archive"
@@ -389,6 +471,8 @@ printf '%s\n' "$archive"
             info = inspected.get('info') or {}
             if str(info.get('protocol') or '') != str(protocol):
                 return {'status': 'error', 'message': 'Backup protocol mismatch'}
+            warp_outbound = (self._archive_warp_bound(local_path)
+                             if self.proto_base(protocol) == 'xray' else False)
         finally:
             try:
                 os.remove(local_path)
@@ -439,6 +523,23 @@ elif [ -f "$src" ] || [ -f "$host_src" ]; then
   docker cp "$src" "$container:$dest"
 else
   docker exec "$container" rm -rf "$dest"
+fi
+"""
+
+        # socks5 хранит конфиг в двух каталогах, а перезапускается только
+        # контейнер, переданный в container_name. Без второго рестарта
+        # amnezia-httpproxy продолжал бы работать по старому конфигу.
+        extra_restart_cmds = ''
+        if self.proto_base(protocol) == 'socks5':
+            idx = self.proto_instance(protocol)
+            http_name = ('amnezia-httpproxy' if idx <= 1
+                         else f'amnezia-httpproxy-{idx}')
+            # Для socks5__2 контейнеры называются -2; и не перезапускаем
+            # тот же контейнер, который уже перезапустил основной блок.
+            if http_name != str(container_name or ''):
+                http_q = shlex.quote(http_name)
+                extra_restart_cmds = f"""if docker inspect {http_q} >/dev/null 2>&1; then
+  docker restart {http_q} >/dev/null 2>&1 || true
 fi
 """
 
@@ -517,10 +618,39 @@ if [ -n "$container" ] && docker inspect "$container" >/dev/null 2>&1; then
   fi
 fi
 
+{extra_restart_cmds}
 echo "restore_success"
 """.strip()
 
         out, err, code = self.ssh.run_sudo_script(script, timeout=180)
         if code != 0:
             return {'status': 'error', 'message': err or out or 'Failed to restore backup'}
-        return {'status': 'success', 'protocol': protocol, 'filename': filename}
+        result = {'status': 'success', 'protocol': protocol, 'filename': filename}
+        if warp_outbound:
+            # The archive carries the WARP outbound without the identity it
+            # belongs to: the caller has to show the instance as cut off.
+            result['warp_outbound'] = True
+        return result
+
+    @staticmethod
+    def _archive_warp_bound(path):
+        """Whether an archived Xray configuration carries the WARP outbound
+        (create_backup leaves it in, with a key that belongs to nobody)."""
+        import warp_service as ws
+        try:
+            with tarfile.open(path, 'r:gz') as archive:
+                for member in archive.getmembers():
+                    name = BackupManager.normalize_member_name(member.name)
+                    if not member.isfile() or member.size > 8 * 1024 * 1024:
+                        continue
+                    if not re.fullmatch(r'(host|container)/opt/amnezia/xray[^/]*/server\.json', name):
+                        continue
+                    raw = archive.extractfile(member)
+                    if raw is None:
+                        continue
+                    config = json.loads(raw.read().decode('utf-8'))
+                    if isinstance(config, dict) and ws.config_warp_bound(config):
+                        return True
+        except Exception:
+            logger.exception('Could not inspect the archived Xray configuration for a WARP outbound')
+        return False

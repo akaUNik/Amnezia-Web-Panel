@@ -46,7 +46,12 @@ class ScriptVerificationTests(unittest.TestCase):
     def test_status_exposes_machine_readable_health(self):
         self.assertIn('health: ok', SCRIPT)
         self.assertIn('health: failed', SCRIPT)
-        self.assertIn("re.search(r'health:", (ROOT / 'app.py').read_text(encoding='utf-8'))
+        app_src = (ROOT / 'app.py').read_text(encoding='utf-8')
+        # Anchored parser: `firewall_health` must never satisfy `health`.
+        self.assertIn('def _rkn_status_value', app_src)
+        self.assertIn("re.escape(name)", app_src)
+        self.assertIn("_rkn_status_value(status_part, 'health'", app_src)
+        self.assertIn("_rkn_status_value(status_part, 'firewall_health'", app_src)
 
 
 class UiHealthTests(unittest.TestCase):
@@ -72,7 +77,7 @@ class UiHealthTests(unittest.TestCase):
             self.assertIn('done', stages, name)
         self.assertEqual(set(app.FLOW_STAGES),
                          {'protocol', 'smartroute', 'rknblock', 'warp',
-                          'xray_update'})
+                          'warp_import', 'xray_update'})
         source = (ROOT / 'app.py').read_text(encoding='utf-8')
         self.assertIn('/api/servers/{server_id}/smartroute/install/{op_id}', source)
         self.assertIn('/api/servers/{server_id}/rknblock/install/{op_id}', source)

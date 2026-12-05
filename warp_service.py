@@ -12,13 +12,14 @@ State layout (``<DATA_FILE>.srv_warp_state.json``)::
       "servers": {
         "<server_uid>": {
           "protocols": {
-            "<protocol>": {
+            "<protocol>": {              # an AmneziaWG instance, or xray / xray__N
               "warp": {registered, conf_hash, handshake_fails,
                        last_handshake_fail_at, rate_limited_until,
                        repair_state: {...}, quarantine,
-                       first_seen_stopped},
+                       first_seen_stopped, needs_rebind},
               "client_mtu_warp": int | null,
               "warp_link": {active, dns_via_warp, applied_at, stale,
+                            dataplane_ok, dataplane_ok_at,
                             server_uid, entry_uid, protocol},
               "warp_egress_regen": {"<uid>:<proto>": {mtu, done, ts}}
             }
@@ -30,25 +31,50 @@ State layout (``<DATA_FILE>.srv_warp_state.json``)::
     }
 """
 
+import base64
 import ipaddress
 import json
+import logging
 import os
+import re
 import tempfile
 import threading
 import time
+
+logger = logging.getLogger(__name__)
 
 # --- constants (single source of truth) -------------------------------------
 
 WARP_TABLE = 210
 WARP_IFACE_MTU = 1280
-WARP_CLIENT_MTU_CAP = 1220
+# The WireGuard port Cloudflare's endpoint name answers on.
+WARP_ENDPOINT_PORT = 2408
+# warp0 runs at 1280 and the entry decapsulates the client packet before it
+# reaches warp0, so a full 1280-byte inner packet still fits. Going lower is
+# not an option while the client config advertises ::/0: IPv6 needs 1280
+# (RFC 8200) and Windows/Apple clients refuse to set up an IPv6 interface
+# under that floor. A narrower uplink budget is still accepted, but then the
+# generated client config drops ::/0 instead of advertising a route it cannot
+# carry (see warp_peer_allowed_ips in awg_manager).
+WARP_CLIENT_MTU_CAP = 1280
 WARP_MIN_CLIENT_MTU = 1200
+# Links created before the cap was corrected stored that old cap verbatim.
+# A one-time state migration (migrate_legacy_client_mtu) rewrites them; a
+# budget of 1220 written afterwards is a real constraint and must be kept.
+_LEGACY_CLIENT_MTU_CAP = 1220
+WARP_MTU_MIGRATION_KEY = 'client_mtu_cap_1280_migrated'
 WARP_TRANSPORT_OVERHEAD = 60
 WARP_DEFAULT_LINK_MTU = 1500
 WARP_DNS_SLOTS = 7
 WARP_REGISTER_LIMIT = 3
 WARP_REGISTER_WINDOW_SECONDS = 7 * 24 * 3600
 WARP_REGISTERS_KEEP = 20
+
+# Причины устаревания активного линка: короткие машинные строки в state.
+STALE_DATAPLANE_DOWN = 'dataplane_down'
+STALE_CONTAINER_RESTART = 'container_restart'
+STALE_CONTAINER_RECREATED = 'container_recreated'
+STALE_EGRESS_SWITCH = 'egress_switch'
 
 WARP_PREF_ENTRY_C2C = 181
 WARP_PREF_ENTRY_DNS_NET = 182
@@ -57,6 +83,8 @@ WARP_PREF_B_TRANSIT = 171
 WARP_PREF_CATCH_ALL = WARP_TABLE  # pref convention: pref == table number
 
 STATE_VERSION = 1
+# Set on a state loaded from a newer panel: reads are allowed, writes are not.
+STATE_VERSION_MARKER = '_unsupported_version'
 
 # Instance states (per-instance view; aggregate is separate).
 ST_NOT_INSTALLED = 'not_installed'
@@ -271,10 +299,10 @@ def warp_client_mtu(raw_conf_mtu, transport_overhead, warped_b=False,
                     b_regen_mtu=None):
     """Client MTU budget for a warp-linked instance.
 
-    The inner client packet must fit the WARP interface (1280 minus the
-    transport margin) and the awg uplink (DEFAULT_LINK_MTU minus the client
-    obfuscation overhead). ``safe_client_mtu`` is intentionally not used:
-    its RFC-8200 floor (1280) is exactly what WARP cannot carry.
+    The inner client packet stops at warp0, whose MTU is 1280, so 1280 is the
+    ceiling; it is also the RFC-8200 floor for IPv6. The awg uplink adds its
+    own obfuscation overhead on the wire, which is what the second candidate
+    accounts for.
 
     Returns ``(mtu, reason)`` where ``mtu`` is None when the budget falls
     below ``WARP_MIN_CLIENT_MTU`` and ``reason`` explains a refusal.
@@ -297,6 +325,73 @@ def _empty_state():
     return {'version': STATE_VERSION, 'servers': {}}
 
 
+class WarpStateUnsupportedVersion(RuntimeError):
+    """State written by a newer panel: read-only here.
+
+    Raising (instead of returning an empty state) keeps the file intact: the
+    old behaviour wiped every AWG registration on the next save.
+    """
+
+    def __init__(self, found, supported=STATE_VERSION):
+        super().__init__('warp state version %r is newer than supported %r'
+                         % (found, supported))
+        self.found = found
+        self.supported = supported
+
+
+# A mutate() callback returns this when there is nothing to write. Without it
+# an idempotent prune would create the state file on hosts that have none.
+SKIP_SAVE = object()
+
+
+def _coerce_state_version(raw):
+    """Version of a parsed state file, or None when it cannot be trusted."""
+    if not isinstance(raw, dict):
+        return None
+    if 'version' not in raw:
+        return 1
+    value = raw['version']
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def migrate_state(raw):
+    """Normalize a supported state without losing any record.
+
+    The version is deliberately *not* bumped: an older panel returns an empty
+    state for any unknown version and its next save overwrites the file, so a
+    bump would make a rollback destructive. Only additive normalization
+    happens here (``registers`` -> ``registers_ts``), and every unknown key is
+    preserved for the same reason.
+    """
+    if not isinstance(raw, dict):
+        return _empty_state(), False
+    state = dict(raw)
+    changed = False
+    if state.get('version') != STATE_VERSION:
+        state['version'] = STATE_VERSION
+        changed = True
+    servers = state.get('servers')
+    if not isinstance(servers, dict):
+        state['servers'] = {}
+        changed = True
+        servers = state['servers']
+    for record in servers.values():
+        if not isinstance(record, dict):
+            continue
+        current = record.get('registers_ts')
+        if current is None:
+            legacy = record.get('registers')
+            record['registers_ts'] = (list(legacy)
+                                      if isinstance(legacy, list) else [])
+            changed = True
+        elif not isinstance(current, list):
+            record['registers_ts'] = []
+            changed = True
+    return state, changed
+
+
 class WarpStateStore:
     """Atomic JSON store for operational warp state.
 
@@ -317,12 +412,28 @@ class WarpStateStore:
                     raw = json.load(fh)
             except (OSError, ValueError):
                 return _empty_state()
-            if not isinstance(raw, dict) or raw.get('version') != STATE_VERSION:
+            if not isinstance(raw, dict):
                 return _empty_state()
-            raw.setdefault('servers', {})
-            return raw
+            version = _coerce_state_version(raw)
+            if version is None or version > STATE_VERSION:
+                state = dict(raw)
+                if not isinstance(state.get('servers'), dict):
+                    state['servers'] = {}
+                state[STATE_VERSION_MARKER] = version
+                return state
+            state, changed = migrate_state(raw)
+            if changed:
+                # Read paths must keep working on a read-only or full disk.
+                try:
+                    self.save(state)
+                except OSError:
+                    logger.warning("warp state migration could not be saved",
+                                   exc_info=True)
+            return state
 
     def save(self, state):
+        if isinstance(state, dict) and STATE_VERSION_MARKER in state:
+            raise WarpStateUnsupportedVersion(state.get(STATE_VERSION_MARKER))
         directory = os.path.dirname(os.path.abspath(self.path))
         with self._lock:
             os.makedirs(directory, exist_ok=True)
@@ -347,7 +458,12 @@ class WarpStateStore:
         """Load, mutate in place, save atomically. Returns fn's result."""
         with self._lock:
             state = self.load()
+            if isinstance(state, dict) and STATE_VERSION_MARKER in state:
+                raise WarpStateUnsupportedVersion(
+                    state.get(STATE_VERSION_MARKER))
             result = fn(state)
+            if result is SKIP_SAVE:
+                return result
             self.save(state)
             return result
 
@@ -392,6 +508,50 @@ def warp_link(record):
     return link if link.get('active') else None
 
 
+def mark_warp_links_stale(state, server_uid, protocols=None,
+                          reason=STALE_DATAPLANE_DOWN):
+    """Пометить активные линки сервера устаревшими.
+
+    Вызывается внутри ``warp_state_store.mutate``: мутатор меняет только
+    ``stale`` и ``dataplane_ok``, остальные поля записи линка сохраняет.
+    ``protocols=None`` означает все протоколы сервера, отсутствующие записи
+    не создаются. Возвращает число затронутых линков.
+    """
+    server = (state.get('servers') or {}).get(_norm_uid(server_uid)) or {}
+    records = server.get('protocols') or {}
+    selected = records if protocols is None else protocols
+    changed = 0
+    for proto in selected:
+        rec = records.get(proto)
+        link = warp_link(rec)
+        if not link:
+            continue
+        link['stale'] = reason
+        link['dataplane_ok'] = False
+        changed += 1
+    return changed
+
+
+def clear_warp_links_stale(state, server_uid, protocols=None):
+    """Снять метку устаревания с активных линков сервера.
+
+    Подтверждение dataplane_ok выставляется вызывающей стороной только после
+    реальной пробы; здесь сбрасывается исключительно ``stale``.
+    """
+    server = (state.get('servers') or {}).get(_norm_uid(server_uid)) or {}
+    records = server.get('protocols') or {}
+    selected = records if protocols is None else protocols
+    changed = 0
+    for proto in selected:
+        rec = records.get(proto)
+        link = warp_link(rec)
+        if not link:
+            continue
+        link['stale'] = None
+        changed += 1
+    return changed
+
+
 def exit_record(state, server_uid):
     return server_record(state, server_uid).setdefault('exit', {
         'warp_egress': False,
@@ -431,6 +591,30 @@ def warp_ctx_for(state, server_uid, protocol):
     }
 
 
+def migrate_legacy_client_mtu(state):
+    """One-time persistent rewrite of budgets stored with the old cap.
+
+    Deciding by value on every read would silently inflate a *legitimate*
+    1220 budget (a narrow uplink or an instance whose own MTU is 1220). The
+    marker makes the rewrite happen exactly once, at startup, so budgets
+    written later are never touched. Regen records are migrated too.
+    """
+    if state.get(WARP_MTU_MIGRATION_KEY):
+        return 0
+    changed = 0
+    for srv in (state.get('servers') or {}).values():
+        for rec in (srv.get('protocols') or {}).values():
+            if rec.get('client_mtu_warp') == _LEGACY_CLIENT_MTU_CAP:
+                rec['client_mtu_warp'] = WARP_CLIENT_MTU_CAP
+                changed += 1
+            for entry in (rec.get('warp_egress_regen') or {}).values():
+                if isinstance(entry, dict) and entry.get('mtu') == _LEGACY_CLIENT_MTU_CAP:
+                    entry['mtu'] = WARP_CLIENT_MTU_CAP
+                    changed += 1
+    state[WARP_MTU_MIGRATION_KEY] = True
+    return changed
+
+
 def _authoritative_client_mtu(record, link, regen):
     if regen and regen.get('mtu'):
         return int(regen['mtu'])
@@ -464,6 +648,339 @@ def quota_exhausted(registers, now=None):
     return len(register_timestamps(registers, now)) >= WARP_REGISTER_LIMIT
 
 
+def _normalize_register(item):
+    """One registration entry as ``{ts, source, protocol, source_uid}`` or None."""
+    if isinstance(item, dict):
+        raw_ts = item.get('ts')
+    else:
+        raw_ts = item
+    try:
+        ts = int(raw_ts)
+    except (TypeError, ValueError):
+        return None
+
+    def text(value):
+        return '' if value is None else str(value)
+
+    if not isinstance(item, dict):
+        return {'ts': ts, 'source': '', 'protocol': '', 'source_uid': ''}
+    return {
+        'ts': ts,
+        'source': text(item.get('source')),
+        'protocol': text(item.get('protocol')),
+        'source_uid': text(item.get('source_uid')),
+    }
+
+
+def merged_registers(server, state, uid):
+    """Registration timestamps from ``data.json`` and the state store.
+
+    Imports used to record timestamps in ``data.json``; registration accounting
+    now writes them to the store. The quota window must see both, and legacy
+    entries must keep counting without migrating ``data.json``.
+    """
+    record = ((state or {}).get('servers') or {}).get(_norm_uid(uid)) or {}
+    buckets = ((server or {}).get('warp') or {}, record)
+    seen = set()
+    merged = []
+    for bucket in buckets:
+        if not isinstance(bucket, dict):
+            continue
+        for key in ('registers_ts', 'registers'):
+            value = bucket.get(key)
+            if not isinstance(value, list):
+                continue
+            for item in value:
+                entry = _normalize_register(item)
+                if entry is None:
+                    continue
+                dedup = (entry['ts'], entry['source'],
+                         entry['protocol'], entry['source_uid'])
+                if dedup in seen:
+                    continue
+                seen.add(dedup)
+                merged.append(entry)
+    merged.sort(key=lambda entry: entry['ts'])
+    return registers_prune(merged)
+
+
+# --- Xray consumer (issue #398, v1) -------------------------------------------
+#
+# An AmneziaWG instance runs warp0 inside its container and routes with policy
+# rules. An Xray instance has no warp0: the tunnel is a WireGuard outbound of
+# the core itself, in userspace, and "linked" means that outbound is what the
+# instance egresses through. Everything below is pure configuration work, so
+# the panel can prove the result with the core before anything live changes.
+
+WARP_OUTBOUND_TAG = 'warp-out'
+WARP_PROBE_TAG = 'warp-probe'
+# Loopback only, inside the instance container: the panel's own way to send
+# one request through the live tunnel and see whether it carries traffic. An
+# HTTP proxy, because every curl speaks HTTP CONNECT and not every curl is
+# built with SOCKS.
+WARP_PROBE_PORT = 10809
+WARP_PROBE_URL = 'https://1.1.1.1/cdn-cgi/trace'
+# The identity proof runs a second core where the live one runs, so it shares
+# the live core's loopback and must not have its proxy on the live port.
+WARP_PROOF_PORT = WARP_PROBE_PORT + 1
+# Outbound tags that drop traffic. Rules leading to them stay ahead of the
+# tunnel, so an instance that blocks something keeps blocking it.
+WARP_BLOCK_TAGS = ('block', 'blackhole')
+
+
+def _wg_pairs(text):
+    """(section, key, value) of a wg-quick style file, keys lower-cased."""
+    section = ''
+    for raw in str(text or '').replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+        line = raw.strip()
+        if not line or line[0] in '#;':
+            continue
+        if line.startswith('[') and line.endswith(']'):
+            section = line[1:-1].strip().lower()
+            continue
+        key, sep, value = line.partition('=')
+        if sep:
+            yield section, key.strip().lower(), value.strip()
+
+
+def warp_reserved(client_id):
+    """The three bytes of a WARP device's registration that can go where a
+    WireGuard packet keeps three bytes for nobody.
+
+    They are the ``client_id`` of the registration, three bytes in base64.
+    Cloudflare's authentication server hands it out and its load balancer
+    hashes it to pick the machine a packet goes to; a standard WireGuard
+    device sends zeros there, and Cloudflare takes those too, by a route of
+    its own. So the bytes are not what makes a handshake succeed. Bytes
+    that are nobody's make it fail though: the first servers sent three
+    bytes of the device id, a UUID, and no handshake was ever answered,
+    with nothing in the logs to say why.
+
+    The answer to ``wgcf register`` carries the client id, and wgcf keeps
+    the rest of the answer and drops that. An identity whose client id is
+    not known sends zeros, as the kernel implementation and wgcf's own
+    users do.
+    """
+    text = str(client_id or '').strip().rstrip('=')
+    if not text:
+        return [0, 0, 0]
+    # Some tools write it without padding, or in the other alphabet, which
+    # spells the same bytes.
+    text += '=' * (-len(text) % 4)
+    for spelled in (text, text.translate(str.maketrans('-_', '+/'))):
+        try:
+            raw = base64.b64decode(spelled, validate=True)
+        except ValueError:
+            continue
+        if len(raw) == 3:
+            return list(raw)
+    raise SrvWarpError('srv_warp_profile_invalid', 502)
+
+
+def warp_outbound(profile_text, account_text, client_id=''):
+    """The core's WireGuard outbound for one WARP identity.
+
+    ``profile_text`` is the sanitized warp0.conf the AWG contour already
+    writes (see sanitize_warp_profile); ``account_text`` is account.toml,
+    which has to name the device the profile was issued to;
+    ``client_id`` is what Cloudflare registered that device with, or ''
+    when the device sends zeros (see warp_reserved). Raises
+    ``srv_warp_profile_invalid`` when any of it cannot be read: a tunnel
+    built from half an identity never comes up, silently.
+    """
+    interface, peer = {}, {}
+    for section, key, value in _wg_pairs(profile_text):
+        if section == 'interface':
+            interface.setdefault(key, value)
+        elif section == 'peer':
+            peer.setdefault(key, value)
+    secret = interface.get('privatekey', '')
+    address = _first_ipv4(interface.get('address'))
+    public = peer.get('publickey', '')
+    endpoint = peer.get('endpoint', '')
+    # Nothing of the account goes into the outbound; a device id that is not
+    # a UUID is not the account the profile was issued to.
+    if not (address and endpoint) or not _is_wg_key(secret) \
+            or not _is_wg_key(public) \
+            or (peer.get('presharedkey') and not _is_wg_key(peer['presharedkey'])) \
+            or not re.search(r"(?m)^\s*device_id\s*=\s*['\"][0-9A-Fa-f-]{36}['\"]",
+                             str(account_text or '')):
+        # The core refuses a key of the wrong length too, but as one line
+        # about a configuration it could not build.
+        raise SrvWarpError('srv_warp_profile_invalid', 502)
+    if ':' not in endpoint.rsplit(']', 1)[-1]:
+        endpoint = '%s:%d' % (endpoint, WARP_ENDPOINT_PORT)
+    try:
+        keep_alive = int(peer.get('persistentkeepalive') or 25)
+        mtu = int(interface.get('mtu') or WARP_IFACE_MTU)
+    except ValueError:
+        raise SrvWarpError('srv_warp_profile_invalid', 502)
+    tunnel = {
+        'publicKey': public,
+        'endpoint': endpoint,
+        'keepAlive': keep_alive,
+    }
+    if peer.get('presharedkey'):
+        tunnel['preSharedKey'] = peer['presharedkey']
+    settings = {
+        'secretKey': secret,
+        # IPv4 only: the tunnel carries no v6, and a v6 address is one
+        # more thing a host without IPv6 cannot use.
+        'address': ['%s/32' % address],
+        'peers': [tunnel],
+        'mtu': mtu,
+        # The core's own TCP/IP stack: no TUN device to create in the
+        # container, nothing left behind when the core exits.
+        'noKernelTun': True,
+    }
+    # Left out, the core sends zeros, as any WireGuard device does, and
+    # Cloudflare routes the tunnel its own way. The bytes of the
+    # registration go in for a device that gets through only with them:
+    # where zeros get through they are the better route. One server had a
+    # tunnel that crawled with the bytes and ran without them.
+    client_bytes = warp_reserved(client_id)
+    if any(client_bytes):
+        settings['reserved'] = client_bytes
+    return {
+        'tag': WARP_OUTBOUND_TAG,
+        'protocol': 'wireguard',
+        'settings': settings,
+        # The endpoint is a name with A and AAAA records and the core picks
+        # one at random: an IPv4-only host then fails half the time.
+        'streamSettings': {'sockopt': {'domainStrategy': 'UseIPv4'}},
+    }
+
+
+def _first_ipv4(value):
+    for token in str(value or '').split(','):
+        ipv4 = _ipv4_token(token)
+        if ipv4:
+            return ipv4
+    return ''
+
+
+def _is_wg_key(text):
+    """A WireGuard key as the core accepts one: 32 bytes in base64 or in hex."""
+    text = str(text or '').strip()
+    if re.fullmatch(r'[0-9A-Fa-f]{64}', text):
+        return True
+    if not re.fullmatch(r'[A-Za-z0-9+/_-]+={0,2}', text):
+        return False
+    try:
+        raw = base64.b64decode(text + '=' * (-len(text) % 4), altchars=b'-_')
+    except (ValueError, TypeError):
+        return False
+    return len(raw) == 32
+
+
+def is_warp_outbound(outbound):
+    return (outbound or {}).get('tag') == WARP_OUTBOUND_TAG
+
+
+def config_warp_bound(config):
+    """Whether a configuration egresses through the panel's warp-out."""
+    return any(is_warp_outbound(outbound)
+               for outbound in (config or {}).get('outbounds') or [])
+
+
+def _warp_route_position(config, rules):
+    """Where the panel's rules go: past the rules that stay in charge.
+
+    The rule for the API and the block rules that open the list keep working;
+    the first rule that could send client traffic anywhere else is where the
+    tunnel takes over.
+    """
+    blocked = set(WARP_BLOCK_TAGS)
+    blocked.update(outbound.get('tag') for outbound in config.get('outbounds') or []
+                   if outbound.get('protocol') == 'blackhole')
+    position = 0
+    for rule in rules:
+        tags = rule.get('inboundTag') or []
+        if rule.get('outboundTag') in blocked or (
+                tags and all(tag == 'api' for tag in tags)):
+            position += 1
+        else:
+            break
+    return position
+
+
+def apply_warp_binding(config, outbound, probe_port=WARP_PROBE_PORT):
+    """Make an instance egress through ``outbound``, and keep it provable.
+
+    ``outbound`` goes first, which makes it the core's default: whatever no
+    rule claims leaves through the tunnel. A rule per inbound tag pins that
+    down as well, so a configuration whose first outbound is not the one its
+    traffic takes is covered too. The block rules that open the list stay
+    ahead of the tunnel; every other rule is bypassed for client traffic,
+    which is what keeps a linked instance from ever egressing directly.
+
+    A proxy on loopback, reachable only inside the container, lets the
+    panel send one request through the live tunnel. Idempotent.
+    ``probe_port`` is that proxy's port: the live one, or another for a
+    core that runs beside the live one.
+    """
+    config['outbounds'] = [outbound] + [
+        item for item in config.get('outbounds') or [] if not is_warp_outbound(item)]
+    inbounds = config.setdefault('inbounds', [])
+    inbounds[:] = [item for item in inbounds if item.get('tag') != WARP_PROBE_TAG]
+    inbounds.append({
+        'listen': '127.0.0.1',
+        'port': probe_port,
+        'protocol': 'http',
+        'tag': WARP_PROBE_TAG,
+    })
+    rules = [rule for rule in (config.get('routing') or {}).get('rules') or []
+             if rule.get('outboundTag') != WARP_OUTBOUND_TAG]
+    mine = [{'type': 'field', 'inboundTag': [WARP_PROBE_TAG],
+             'outboundTag': WARP_OUTBOUND_TAG}]
+    carried = [item['tag'] for item in inbounds
+               if item.get('tag') and item['tag'] not in ('api', WARP_PROBE_TAG)]
+    if carried:
+        mine.append({'type': 'field', 'inboundTag': carried,
+                     'outboundTag': WARP_OUTBOUND_TAG})
+    position = _warp_route_position(config, rules)
+    rules[position:position] = mine
+    config.setdefault('routing', {})['rules'] = rules
+    return config
+
+
+def remove_warp_binding(config):
+    """Take the panel's outbound, probe and rules out of a configuration.
+
+    True when something was there."""
+    changed = False
+    for key, managed in (('outbounds', is_warp_outbound),
+                         ('inbounds', lambda item: item.get('tag') == WARP_PROBE_TAG)):
+        items = (config or {}).get(key) or []
+        kept = [item for item in items if not managed(item)]
+        if len(kept) != len(items):
+            config[key] = kept
+            changed = True
+    routing = config.setdefault('routing', {})
+    rules = routing.get('rules') or []
+    kept = [rule for rule in rules if rule.get('outboundTag') != WARP_OUTBOUND_TAG]
+    if len(kept) != len(rules):
+        routing['rules'] = kept
+        changed = True
+    return changed
+
+
+def warp_throwaway_key():
+    """A key of the right shape that belongs to nobody: what a protocol
+    backup carries in place of the WARP identity."""
+    return base64.b64encode(bytes(range(1, 33))).decode('ascii')
+
+
+def warp_probe_verdict(trace_text):
+    """(through the tunnel, egress address) from Cloudflare's trace."""
+    fields = {}
+    for line in str(trace_text or '').splitlines():
+        key, sep, value = line.partition('=')
+        if sep:
+            fields[key.strip()] = value.strip()
+    return fields.get('warp', '') in ('on', 'plus'), fields.get('ip', '')
+
+
 # --- state classification ----------------------------------------------------
 
 def classify_instance_state(*, installed, link_active, ssh_ok=True,
@@ -475,7 +992,9 @@ def classify_instance_state(*, installed, link_active, ssh_ok=True,
 
     Precedence: unreachable > stopped > error > disconnected > connecting >
     connected; ``not_installed``/``available_not_linked``/``rate_limited``
-    come from the record, not from the probe.
+    come from the record, not from the probe.  With no handshake telemetry
+    a linked instance is ``connecting`` (awaiting confirmation), never
+    ``disconnected``.
     """
     if not ssh_ok:
         return ST_UNREACHABLE
@@ -490,7 +1009,11 @@ def classify_instance_state(*, installed, link_active, ssh_ok=True,
     if rate_limited:
         return ST_RATE_LIMITED
     if handshake_age is None:
-        return ST_DISCONNECTED
+        # No handshake telemetry: the status projection has no live probe, so
+        # an unknown age must not be reported as a failure.  A configured but
+        # unmeasured link is "connecting", not "disconnected" -- otherwise
+        # every linked instance kept the server badge at "degraded" forever.
+        return ST_CONNECTING
     if handshake_age > max_age:
         return ST_DISCONNECTED
     if probe_ok is False:
